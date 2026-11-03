@@ -29,7 +29,7 @@ variable "block_members" {
 variable "block_instance_type" {
   type        = string
   description = "EC2 instance type for blockserv (network-enhanced arm64 family)."
-  default     = "m7gn.2xlarge"
+  default     = "m8gn.2xlarge"
 }
 
 variable "block_cache_gb" {

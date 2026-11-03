@@ -148,5 +148,5 @@ block_members = [
 ]
 
 # Network-enhanced arm64 family and throughput-oriented cache EBS per member.
-block_instance_type = "m7gn.2xlarge"
+block_instance_type = "m8gn.2xlarge"
 block_cache_gb      = 500
