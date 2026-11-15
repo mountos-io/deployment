@@ -33,6 +33,12 @@ variable "mount_client_pfkit" {
   default     = true
 }
 
+variable "mount_client_ami_id" {
+  type        = string
+  description = "AMI for the mount client. Empty uses the stack AMI (AL2023, kernel 6.1). FUSE over io_uring needs kernel 6.14 or newer, for example Ubuntu 25.10."
+  default     = ""
+}
+
 variable "mount_client_count" {
   type        = number
   description = "Number of mount-test clients to launch when mount_client_enabled is true. Several clients are needed to test multi-mount behavior such as standby failover."
@@ -132,7 +138,7 @@ resource "aws_iam_instance_profile" "mount_client" {
 
 resource "aws_instance" "mount_client" {
   count                       = var.mount_client_enabled ? var.mount_client_count : 0
-  ami                         = local.ami
+  ami                         = var.mount_client_ami_id != "" ? var.mount_client_ami_id : local.ami
   instance_type               = var.mount_client_instance_type
   subnet_id                   = data.aws_subnets.default[0].ids[count.index % length(data.aws_subnets.default[0].ids)]
   iam_instance_profile        = aws_iam_instance_profile.mount_client[0].name
