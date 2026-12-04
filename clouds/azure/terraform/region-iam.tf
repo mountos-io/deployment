@@ -17,7 +17,7 @@
 # vault-scoped Secrets Officer and the read-only workers a vault-scoped
 # Secrets User instead. That is WIDER than the AWS/GCP matrix, and the full
 # honest extent is: workers can read every static region secret, including
-# mountos--api-master, dataserv/gcserv's Ed25519 SIGNING keys, and their
+# mountos--api-master, dataserv/gcserv's service SIGNING keys, and their
 # DB_URL (the mountos_data DSN with password) — a compromised worker node
 # therefore escalates to region-DB access on Azure where AWS/GCP would deny
 # it. Accepted as a documented Azure RBAC limitation because the region vault

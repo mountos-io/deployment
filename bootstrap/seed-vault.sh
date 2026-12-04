@@ -36,6 +36,13 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
 set -a; source "$here/answers.env"; set +a
 
+# KEYGEN_ALG (answers.env): signing key algorithm for fresh key material.
+KEYGEN_ALG="${KEYGEN_ALG:-ed25519}"
+case "$KEYGEN_ALG" in
+  ed25519|mldsa44) ;;
+  *) echo "ERROR: KEYGEN_ALG must be ed25519 or mldsa44 (got '$KEYGEN_ALG')" >&2; exit 1 ;;
+esac
+
 : "${VAULT_PROVIDER:?set VAULT_PROVIDER in answers.env (aws | hashicorp | gcp | azure)}"
 
 if [[ -z "${ADMIN_DB_URL:-}" ]]; then
@@ -97,9 +104,9 @@ if [[ ! -f "$secrets" ]]; then
   # in-repo dev. Write-to-temp + mv: a keygen crash must not leave a truncated
   # file that a re-run would treat as complete.
   if command -v mos-keygen >/dev/null 2>&1; then
-    mos-keygen > "$secrets.tmp"
+    mos-keygen --alg "$KEYGEN_ALG" > "$secrets.tmp"
   else
-    go -C "$here/bootstrap/keygen" run . > "$secrets.tmp"
+    go -C "$here/bootstrap/keygen" run . --alg "$KEYGEN_ALG" > "$secrets.tmp"
   fi
   mv "$secrets.tmp" "$secrets"
 fi
@@ -259,7 +266,7 @@ DB_DIALECT="$ADMIN_DB_DIALECT" DB_PROV="${ADMIN_DB_PROVIDER:-$ADMIN_DB_DIALECT}"
   SIGN_KEY="$(sec appserv_signing)" VERIFY_KEY="$(sec appserv_verification)" \
   PUB_KEY="$(sec admin_public)" HMAC_KEY="$(sec dashboard_hmac)" \
   jq -n '{DB_DIALECT:env.DB_DIALECT,DB_PROVIDER:env.DB_PROV,DB_URL:env.DB_URL,DB_PROVIDER_VERSION:env.DB_VER,
-          ED25519_SIGNING_KEY:env.SIGN_KEY,ED25519_VERIFICATION_KEY:env.VERIFY_KEY,
+          SERVICE_SIGNING_KEY:env.SIGN_KEY,SERVICE_VERIFICATION_KEY:env.VERIFY_KEY,
           PROVIDER_VERIFICATION_KEY:env.PUB_KEY,DASHBOARD_USER_HMAC_KEY:env.HMAC_KEY}' \
   | kv_put appserv
 # MERGE so a region fan-out (which adds dataserv/gcserv verifiers) is not wiped on re-seed.

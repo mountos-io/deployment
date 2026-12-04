@@ -13,7 +13,7 @@
 #   blockserv 9100 client byte-plane, same
 #   admin 443      operators work from different machines
 # Access control for all of them is at the APPLICATION layer, not the network:
-# Noise + per-volume access keys on the data path, Ed25519 JWT on the Admin
+# Noise + per-volume access keys on the data path, signed JWT on the Admin
 # API, token auth on the dashboard. A source-IP allowlist adds no real
 # protection there — it only breaks legitimate clients, and on a dynamic
 # residential IP it silently locks the operator out (every request hangs with
@@ -141,7 +141,7 @@ resource "aws_vpc_security_group_ingress_rule" "appserv_srpc_from_region_cidr" {
 # NLB health checks reach instance targets from the NLB nodes' OWN private IPs
 # (not the client's), so the SG-to-SG rules above never match them — without
 # this rule every SRPC target stays permanently unhealthy. SRPC itself is
-# Noise/Ed25519-authenticated, so a VPC-wide TCP allow is acceptable here.
+# Noise-authenticated, so a VPC-wide TCP allow is acceptable here.
 resource "aws_vpc_security_group_ingress_rule" "appserv_srpc_healthcheck" {
   security_group_id = aws_security_group.appserv.id
   cidr_ipv4         = var.vpc_cidr

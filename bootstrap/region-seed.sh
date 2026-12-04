@@ -38,6 +38,13 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
 set -a; source "$here/answers.env"; set +a
 
+# KEYGEN_ALG (answers.env): signing key algorithm for fresh key material.
+KEYGEN_ALG="${KEYGEN_ALG:-ed25519}"
+case "$KEYGEN_ALG" in
+  ed25519|mldsa44) ;;
+  *) echo "ERROR: KEYGEN_ALG must be ed25519 or mldsa44 (got '$KEYGEN_ALG')" >&2; exit 1 ;;
+esac
+
 : "${VAULT_PROVIDER:?set VAULT_PROVIDER in answers.env (aws | hashicorp | gcp | azure)}"
 REGION_VAULT_PROVIDER="${REGION_VAULT_PROVIDER:-$VAULT_PROVIDER}"
 
@@ -96,8 +103,8 @@ secrets="$here/region-secrets.local.json"
 if [[ ! -f "$secrets" ]]; then
   echo "==> generating region key material -> region-secrets.local.json"
   # Temp + mv: a keygen crash must not leave a truncated file (see seed-vault.sh).
-  if command -v mos-keygen >/dev/null 2>&1; then mos-keygen > "$secrets.tmp"
-  else go -C "$here/bootstrap/keygen" run . > "$secrets.tmp"; fi
+  if command -v mos-keygen >/dev/null 2>&1; then mos-keygen --alg "$KEYGEN_ALG" > "$secrets.tmp"
+  else go -C "$here/bootstrap/keygen" run . --alg "$KEYGEN_ALG" > "$secrets.tmp"; fi
   mv "$secrets.tmp" "$secrets"
 fi
 # -e: a missing/null key must fail loudly, not seed the literal string "null".
@@ -298,14 +305,14 @@ for svc in dataserv gcserv; do
     DB_URL="$REGION_DB_URL" DB_VER="$REGION_DB_PROVIDER_VERSION" \
     SIGN_KEY="$(sec "${svc}_signing")" VERIFY_KEY="$(sec "${svc}_verification")" \
     jq -n '{DB_DIALECT:env.DB_DIALECT,DB_PROVIDER:env.DB_PROV,DB_URL:env.DB_URL,DB_PROVIDER_VERSION:env.DB_VER,
-            ED25519_SIGNING_KEY:env.SIGN_KEY,ED25519_VERIFICATION_KEY:env.VERIFY_KEY}' \
+            SERVICE_SIGNING_KEY:env.SIGN_KEY,SERVICE_VERIFICATION_KEY:env.VERIFY_KEY}' \
     | rkv_put "$svc"
 done
 
 echo "==> region store: blockserv keys (no DB; UNCONDITIONAL — keyed"
 echo "    regardless of block_enable, only running the service is opt-in)"
 SIGN_KEY="$(sec blockserv_signing)" VERIFY_KEY="$(sec blockserv_verification)" \
-  jq -n '{ED25519_SIGNING_KEY:env.SIGN_KEY, ED25519_VERIFICATION_KEY:env.VERIFY_KEY}' \
+  jq -n '{SERVICE_SIGNING_KEY:env.SIGN_KEY, SERVICE_VERIFICATION_KEY:env.VERIFY_KEY}' \
   | rkv_put blockserv
 
 echo "==> region store: api-master (region-independent — generated fresh for THIS region, never"
