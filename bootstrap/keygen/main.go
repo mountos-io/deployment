@@ -1,13 +1,7 @@
 // keygen emits fresh mountOS hub key material as JSON (base64 std encoding).
 // Run ONCE by the operator at bootstrap; seed-vault.sh writes the values into
-// Vault. Signing keypairs use the text forms the servers parse:
-//
-//	mldsa44:  private = "mldsa44:" + base64(32-byte seed), public = base64(1312 bytes)
-//	ed25519:  private = base64(64 bytes, seed then public key), public = base64(32 bytes)
-//
-// A verifier picks the algorithm from the public key size. --alg selects the
-// algorithm for every pair. The default stays ed25519 until every client that
-// verifies a service key (the native mount clients too) supports ML-DSA-44.
+// Vault. Every signing keypair is ML-DSA-44 in the text form the servers parse:
+// private = "mldsa44:" + base64(32-byte seed), public = base64(1312 bytes).
 // HMAC and api-master secrets are 32 random bytes. No dependencies.
 //
 // appserv also has an equivalent `appserv keygen` subcommand (identical output
@@ -20,24 +14,17 @@
 package main
 
 import (
-	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 )
 
-const (
-	algMLDSA44 = "mldsa44"
-	algEd25519 = "ed25519"
-
-	// mldsa44Prefix tags the private key text form of ML-DSA-44.
-	mldsa44Prefix = "mldsa44:"
-)
+// mldsa44Prefix tags the private key text form of ML-DSA-44.
+const mldsa44Prefix = "mldsa44:"
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
@@ -49,23 +36,13 @@ func randB64(n int) (string, error) {
 	return b64(b), nil
 }
 
-// genPair returns the private and public text forms of a fresh keypair.
-func genPair(alg string) (priv, pub string, err error) {
-	switch alg {
-	case algMLDSA44:
-		sk, err := mldsa.GenerateKey(mldsa.MLDSA44())
-		if err != nil {
-			return "", "", err
-		}
-		return mldsa44Prefix + b64(sk.Bytes()), b64(sk.PublicKey().Bytes()), nil
-	case algEd25519:
-		p, sk, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return "", "", err
-		}
-		return b64(sk), b64(p), nil
+// genPair returns the private and public text forms of a fresh ML-DSA-44 keypair.
+func genPair() (priv, pub string, err error) {
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		return "", "", err
 	}
-	return "", "", fmt.Errorf("unknown --alg %q (want %s or %s)", alg, algMLDSA44, algEd25519)
+	return mldsa44Prefix + b64(sk.Bytes()), b64(sk.PublicKey().Bytes()), nil
 }
 
 // generate builds the full key set. Each consumer reads only the fields it
@@ -73,7 +50,7 @@ func genPair(alg string) (priv, pub string, err error) {
 // dataserv/gcserv/blockserv (generated unconditionally, whether or not the
 // service runs there). dashboard_* and provider2dashboard_* are generated
 // unconditionally too, whether or not mountos-admin-client is deployed.
-func generate(alg string) (map[string]string, error) {
+func generate() (map[string]string, error) {
 	out := map[string]string{}
 	// Private half first, public half second. The operator keeps admin_private
 	// (signs admin SDK JWTs) and provider2dashboard_signing (mints dashboard
@@ -88,7 +65,7 @@ func generate(alg string) (map[string]string, error) {
 		{"provider2dashboard_signing", "provider2dashboard_verification"}, // pub -> PROVIDER2DASHBOARD_VERIFICATION_KEY
 	}
 	for _, p := range pairs {
-		priv, pub, err := genPair(alg)
+		priv, pub, err := genPair()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.priv, err)
 		}
@@ -104,13 +81,8 @@ func generate(alg string) (map[string]string, error) {
 	return out, nil
 }
 
-func run(w io.Writer, args []string) error {
-	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	alg := fs.String("alg", algEd25519, "signing key algorithm: mldsa44 or ed25519")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	out, err := generate(*alg)
+func run(w io.Writer) error {
+	out, err := generate()
 	if err != nil {
 		return err
 	}
@@ -120,7 +92,7 @@ func run(w io.Writer, args []string) error {
 }
 
 func main() {
-	if err := run(os.Stdout, os.Args[1:]); err != nil {
+	if err := run(os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "keygen:", err)
 		os.Exit(1)
 	}

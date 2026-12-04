@@ -1,6 +1,6 @@
 // init-hub admin-JWT smoke: build the admin SDK client with the provider private
 // key and make one authenticated read. A 200 proves the full auth path (SDK
-// signs an EdDSA JWT -> appserv verifies via PROVIDER_VERIFICATION_KEY).
+// signs an ML-DSA-44 JWT -> appserv verifies via PROVIDER_VERIFICATION_KEY).
 // Uses the PUBLISHED SDK module (no replace) so clients resolve it from the proxy.
 package main
 

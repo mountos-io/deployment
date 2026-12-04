@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
@@ -29,11 +28,11 @@ func decode(t *testing.T, s string) []byte {
 	return b
 }
 
-func keysFor(t *testing.T, alg string) map[string]string {
+func keys(t *testing.T) map[string]string {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := run(&buf, []string{"--alg", alg}); err != nil {
-		t.Fatalf("run %s: %v", alg, err)
+	if err := run(&buf); err != nil {
+		t.Fatalf("run: %v", err)
 	}
 	var m map[string]string
 	if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
@@ -43,7 +42,7 @@ func keysFor(t *testing.T, alg string) map[string]string {
 }
 
 func TestMLDSA44Pairs(t *testing.T) {
-	m := keysFor(t, algMLDSA44)
+	m := keys(t)
 	for _, n := range pairNames {
 		privName, pubName, _ := strings.Cut(n, ":")
 		priv, pub := m[privName], m[pubName]
@@ -71,33 +70,8 @@ func TestMLDSA44Pairs(t *testing.T) {
 	}
 }
 
-func TestEd25519Pairs(t *testing.T) {
-	m := keysFor(t, algEd25519)
-	for _, n := range pairNames {
-		privName, pubName, _ := strings.Cut(n, ":")
-		priv := decode(t, m[privName])
-		pub := decode(t, m[pubName])
-		if len(priv) != ed25519.PrivateKeySize || len(pub) != ed25519.PublicKeySize {
-			t.Fatalf("%s: sizes %d/%d", n, len(priv), len(pub))
-		}
-		if !bytes.Equal(ed25519.PrivateKey(priv).Public().(ed25519.PublicKey), pub) {
-			t.Fatalf("%s: public key does not match private key", n)
-		}
-	}
-}
-
-func TestSharedFieldsAndDefault(t *testing.T) {
-	var buf bytes.Buffer
-	if err := run(&buf, nil); err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]string
-	if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
-		t.Fatal(err)
-	}
-	if len(decode(t, m["appserv_verification"])) != ed25519.PublicKeySize {
-		t.Fatal("default alg is not ed25519")
-	}
+func TestSharedFields(t *testing.T) {
+	m := keys(t)
 	for _, k := range []string{"dashboard_hmac", "api_master"} {
 		if len(decode(t, m[k])) != 32 {
 			t.Fatalf("%s: want 32 bytes", k)
@@ -105,11 +79,5 @@ func TestSharedFieldsAndDefault(t *testing.T) {
 	}
 	if len(m) != 16 {
 		t.Fatalf("field count %d, want 16", len(m))
-	}
-}
-
-func TestUnknownAlg(t *testing.T) {
-	if err := run(&bytes.Buffer{}, []string{"--alg", "rsa"}); err == nil {
-		t.Fatal("want error for unknown alg")
 	}
 }
