@@ -44,7 +44,7 @@ case "$KEYGEN_ALG" in
   ed25519|mldsa44) ;;
   *) echo "ERROR: KEYGEN_ALG must be ed25519 or mldsa44 (got '$KEYGEN_ALG')" >&2; exit 1 ;;
 esac
-# The default algorithm passes no flag, so a mos-keygen without --alg still works.
+# Pass --alg only for a non-default algorithm, so a mos-keygen without the flag still works.
 keygen_args=()
 [[ "$KEYGEN_ALG" == ed25519 ]] || keygen_args=(--alg "$KEYGEN_ALG")
 
