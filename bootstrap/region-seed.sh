@@ -44,6 +44,9 @@ case "$KEYGEN_ALG" in
   ed25519|mldsa44) ;;
   *) echo "ERROR: KEYGEN_ALG must be ed25519 or mldsa44 (got '$KEYGEN_ALG')" >&2; exit 1 ;;
 esac
+# The default algorithm passes no flag, so a mos-keygen without --alg still works.
+keygen_args=()
+[[ "$KEYGEN_ALG" == ed25519 ]] || keygen_args=(--alg "$KEYGEN_ALG")
 
 : "${VAULT_PROVIDER:?set VAULT_PROVIDER in answers.env (aws | hashicorp | gcp | azure)}"
 REGION_VAULT_PROVIDER="${REGION_VAULT_PROVIDER:-$VAULT_PROVIDER}"
@@ -103,8 +106,8 @@ secrets="$here/region-secrets.local.json"
 if [[ ! -f "$secrets" ]]; then
   echo "==> generating region key material -> region-secrets.local.json"
   # Temp + mv: a keygen crash must not leave a truncated file (see seed-vault.sh).
-  if command -v mos-keygen >/dev/null 2>&1; then mos-keygen --alg "$KEYGEN_ALG" > "$secrets.tmp"
-  else go -C "$here/bootstrap/keygen" run . --alg "$KEYGEN_ALG" > "$secrets.tmp"; fi
+  if command -v mos-keygen >/dev/null 2>&1; then mos-keygen ${keygen_args[@]+"${keygen_args[@]}"} > "$secrets.tmp"
+  else go -C "$here/bootstrap/keygen" run . ${keygen_args[@]+"${keygen_args[@]}"} > "$secrets.tmp"; fi
   mv "$secrets.tmp" "$secrets"
 fi
 # -e: a missing/null key must fail loudly, not seed the literal string "null".

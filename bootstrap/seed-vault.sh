@@ -42,6 +42,9 @@ case "$KEYGEN_ALG" in
   ed25519|mldsa44) ;;
   *) echo "ERROR: KEYGEN_ALG must be ed25519 or mldsa44 (got '$KEYGEN_ALG')" >&2; exit 1 ;;
 esac
+# The default algorithm passes no flag, so a mos-keygen without --alg still works.
+keygen_args=()
+[[ "$KEYGEN_ALG" == ed25519 ]] || keygen_args=(--alg "$KEYGEN_ALG")
 
 : "${VAULT_PROVIDER:?set VAULT_PROVIDER in answers.env (aws | hashicorp | gcp | azure)}"
 
@@ -104,9 +107,9 @@ if [[ ! -f "$secrets" ]]; then
   # in-repo dev. Write-to-temp + mv: a keygen crash must not leave a truncated
   # file that a re-run would treat as complete.
   if command -v mos-keygen >/dev/null 2>&1; then
-    mos-keygen --alg "$KEYGEN_ALG" > "$secrets.tmp"
+    mos-keygen ${keygen_args[@]+"${keygen_args[@]}"} > "$secrets.tmp"
   else
-    go -C "$here/bootstrap/keygen" run . --alg "$KEYGEN_ALG" > "$secrets.tmp"
+    go -C "$here/bootstrap/keygen" run . ${keygen_args[@]+"${keygen_args[@]}"} > "$secrets.tmp"
   fi
   mv "$secrets.tmp" "$secrets"
 fi
