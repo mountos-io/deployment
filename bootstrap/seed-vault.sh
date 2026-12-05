@@ -104,6 +104,8 @@ if [[ ! -f "$secrets" ]]; then
   fi
   mv "$secrets.tmp" "$secrets"
 fi
+source "$here/bootstrap/check-key-form.sh"
+check_key_form "$secrets" || exit 1
 # -e: a missing/null key (stale keygen build, truncated file) must fail loudly,
 # not seed the store with the literal string "null".
 sec() { jq -er ".$1" "$secrets" || { echo "secrets.local.json is missing '$1' — regenerate with a current mos-keygen" >&2; exit 1; }; }

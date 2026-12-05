@@ -101,6 +101,8 @@ if [[ ! -f "$secrets" ]]; then
   else go -C "$here/bootstrap/keygen" run . > "$secrets.tmp"; fi
   mv "$secrets.tmp" "$secrets"
 fi
+source "$here/bootstrap/check-key-form.sh"
+check_key_form "$secrets" || exit 1
 # -e: a missing/null key must fail loudly, not seed the literal string "null".
 sec() { jq -er ".$1" "$secrets" || { echo "region-secrets.local.json is missing '$1' — regenerate with a current mos-keygen" >&2; exit 1; }; }
 
