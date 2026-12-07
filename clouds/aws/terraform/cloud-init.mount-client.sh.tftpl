@@ -10,12 +10,42 @@ set -euo pipefail
 # by hand (ls/cat/dd live in coreutils, already present). ethtool reads the NIC
 # counters (ENA allowance drops) when a transfer is diagnosed.
 if command -v dnf >/dev/null 2>&1; then
-  dnf install -y fuse3 tar ethtool fio sqlite jq python3
+  dnf install -y fuse3 tar ethtool fio sqlite jq python3 git
 else
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -y
-  apt-get install -y fuse3 tar ethtool fio sqlite3 jq python3 curl iproute2
+  apt-get install -y fuse3 tar ethtool fio sqlite3 jq python3 curl iproute2 git
 fi
+
+%{ if uring_enabled ~}
+# Host setup for FUSE over io_uring (mountos mount --io-uring). The mount fails
+# loudly when one of these is missing, so each item is set here.
+# 1. The fuse parameter enable_uring exists only on a kernel built with
+#    CONFIG_FUSE_IO_URING (6.14 or newer). The modprobe file applies at module
+#    load only, so the runtime write covers a module that is already loaded and
+#    the tmpfiles entry covers a fuse that is built into the kernel.
+# 2. kernel.io_uring_disabled must be 0 (2 blocks every process, 1 blocks
+#    processes without CAP_SYS_ADMIN).
+# 3. The ring buffers are locked memory (about 270 MB for 8 CPUs). A non-root
+#    mount needs an unlimited memlock limit. limits.d covers PAM sessions, and
+#    the drop-ins below cover systemd units and SSM shells.
+modprobe fuse 2>/dev/null || true
+if [ -e /sys/module/fuse/parameters/enable_uring ]; then
+  echo 'options fuse enable_uring=1' >/etc/modprobe.d/fuse-uring.conf
+  # A kernel with fuse built in ignores modprobe.d, so tmpfiles writes the
+  # parameter at every boot. It also covers fuse as a module.
+  echo 'w /sys/module/fuse/parameters/enable_uring - - - - Y' >/etc/tmpfiles.d/fuse-uring.conf
+  echo Y >/sys/module/fuse/parameters/enable_uring
+  echo 'kernel.io_uring_disabled = 0' >/etc/sysctl.d/90-mountos-io-uring.conf
+  sysctl -w kernel.io_uring_disabled=0 >/dev/null
+  cat >/etc/security/limits.d/90-mountos-memlock.conf <<'EOF'
+* - memlock unlimited
+root - memlock unlimited
+EOF
+else
+  echo "WARN: fuse has no enable_uring parameter (kernel $(uname -r) older than 6.14 or built without CONFIG_FUSE_IO_URING); mount --io-uring will fail here" >&2
+fi
+%{ endif ~}
 
 # Host TCP tuning for a client far from the region: 64 MiB autotuning ceilings,
 # fq + bbr, PMTU probing, and no send-rate reset on idle pooled connections.
@@ -77,8 +107,9 @@ bash /tmp/mos-install.sh --pkg mountos-cli-linux%{ if !pfkit_enabled } --no-pfki
 %{ endif ~}
 
 %{ if pfkit_enabled ~}
-# The client install also installs pfkit, which does not start by itself. It needs kernel
-# BTF. Without BTF the installer skips it, and a mount works without it.
+# pfkit is its own package. Install it when the client install did not bring it. It
+# does not start by itself and needs kernel BTF. A mount works without it.
+[ -x /usr/local/bin/pfkit ] || bash /tmp/mos-install.sh --pkg mountos-pfkit || echo "WARN: pfkit package did not install" >&2
 if [ -x /usr/local/bin/pfkit ] && [ -r /sys/kernel/btf/vmlinux ]; then
   cat >/etc/systemd/system/pfkit.service <<'EOF'
 [Unit]
@@ -177,11 +208,17 @@ install -d -m 0755 /etc/systemd/system.conf.d
 cat >/etc/systemd/system.conf.d/90-mountos.conf <<'EOF'
 [Manager]
 DefaultLimitNOFILE=1024:1048576
+%{ if uring_enabled ~}
+DefaultLimitMEMLOCK=infinity
+%{ endif ~}
 EOF
 install -d -m 0755 /etc/systemd/system/amazon-ssm-agent.service.d
 cat >/etc/systemd/system/amazon-ssm-agent.service.d/90-mountos.conf <<'EOF'
 [Service]
 LimitNOFILE=1048576
+%{ if uring_enabled ~}
+LimitMEMLOCK=infinity
+%{ endif ~}
 EOF
 cat >/etc/profile.d/90-mountos-limits.sh <<'EOF'
 ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true
@@ -194,6 +231,33 @@ if systemctl cat amazon-ssm-agent.service >/dev/null 2>&1; then
   systemctl restart amazon-ssm-agent.service || true
 fi
 systemctl show -p DefaultLimitNOFILE
+
+%{ if local_disk_enabled ~}
+# Extra EBS volume for local-disk comparison runs: the first disk that is not
+# the root disk. The attachment can finish after cloud-init starts, so wait.
+ROOT_DISK=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -1)
+LOCAL_DISK=""
+for _ in $(seq 1 60); do
+  LOCAL_DISK=$(lsblk -dnpo NAME,TYPE | awk -v r="/dev/$ROOT_DISK" '$2=="disk" && $1!=r {print $1; exit}')
+  [ -n "$LOCAL_DISK" ] && break
+  sleep 2
+done
+if [ -n "$LOCAL_DISK" ]; then
+  mkfs.ext4 -q -F "$LOCAL_DISK"
+  install -d -m 0755 /mnt/localdisk
+  echo "$LOCAL_DISK /mnt/localdisk ext4 defaults,nofail 0 2" >>/etc/fstab
+  mount /mnt/localdisk
+  chmod 1777 /mnt/localdisk
+else
+  echo "WARN: no extra disk found; /mnt/localdisk not created" >&2
+fi
+%{ endif ~}
+
+%{ if uring_enabled ~}
+# Report the remaining io_uring host items. Informational: a mount with
+# --io-uring fails with the same list when one is open.
+/usr/local/bin/mountos check --io-uring || echo "WARN: mountos check --io-uring lists open items; see above" >&2
+%{ endif ~}
 
 # Breadcrumb so `ssm start-session` lands on something self-explanatory rather
 # than a bare prompt. This box is created and destroyed repeatedly, so the
