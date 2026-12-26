@@ -265,7 +265,7 @@ Before the window, while the services still run:
    sudo systemd-run --wait --pipe -p EnvironmentFile=/etc/mountos/dataserv.env -p EnvironmentFile=-/etc/mountos/dataserv.secret.env /opt/mountos-migrate/mountos.data db migrate
    ```
 
-   Continue only when each command ends without an error.
+   Continue only when each command ends without an error. Then run `ANALYZE` on each region database (PostgreSQL and compatible databases). The migration writes large tables again, and the database needs new statistics for them.
 
 6. Remove the raft state of the old release on **every** data node. Release 1.33 does not read it. The folder holds only the group membership and the volume owners. The metadata is in the region database. First check that `dataserv` is stopped on every data node (`systemctl is-active dataserv` prints `inactive` or `failed`). Then run on each data node. The state moves to a dated folder on the same disk. Do not use that folder as a backup: the raft disk is removed with its old instance.
 
@@ -471,8 +471,8 @@ make block-roll
 
 | Cloud | Level |
 | --- | --- |
-| AWS | `terraform plan` runs against a full resource graph in a local AWS API emulator. |
-| GCP, Azure | `terraform validate` and `tflint` only. Test with a real project or subscription before production use. |
+| AWS | An earlier version of these templates ran in a real account, with a mount from outside the network. This version is checked with local script tests only. Test it with a real account before production use. |
+| GCP, Azure | No version ran in a real project or subscription. This version is checked with local script tests only. Test it before production use. |
 
 On GCP and Azure, the database master password is a Terraform value (`random_password`), not a platform-managed secret.
 
