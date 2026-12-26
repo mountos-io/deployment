@@ -6,7 +6,8 @@
 # paths, not the vault (Azure RBAC supports scoping to
 # "<vault-id>/secrets/<name>" even before that secret exists - resolved at
 # access time, not assignment-creation time). All services read the same
-# region Key Vault CA + AppRole secret_id (same region AppRole); the actual
+# region Key Vault CA. blockserv reads the secret_id of its own AppRole when
+# block_vault_role_id is set, else the region one. The actual
 # service secrets live in the byo Vault behind its own AppRole ACLs.
 #
 # azure provider: the region Key Vault IS the store. dataserv/gcserv own
@@ -78,7 +79,7 @@ resource "azurerm_role_assignment" "blockserv_ca_reader" {
 
 resource "azurerm_role_assignment" "blockserv_secret_id_reader" {
   count                = var.block_enable && local.region_hashicorp ? 1 : 0
-  scope                = local.region_secret_id_secret_scope
+  scope                = "${azurerm_key_vault.region.id}/secrets/${local.block_secret_id_name}"
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.blockserv[0].principal_id
 }

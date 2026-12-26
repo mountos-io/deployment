@@ -89,7 +89,7 @@ variable "db_username" {
 
 variable "admin_demo_password_version" {
   type        = number
-  description = "Rotation trigger for the non-production admin DB password (mode != production only; production always uses manage_master_user_password). A fresh ephemeral password is generated on every apply, but it's only WRITTEN to RDS/Secrets Manager when this number changes from its last-applied value - bump it deliberately to rotate, leave it alone otherwise so the DSN in seed-vault.sh/admin-client.env stays valid across routine applies."
+  description = "Change this number to set a new admin DB master password (provision-rds mode, both values of mode). Terraform writes the password to the database and to its Secrets Manager entry. After each change, run the hub seed again, restart the hub nodes and update admin-client.env: they keep the old DSN until then. Also change it if a failed apply leaves the database and the secret different."
   default     = 1
 }
 
@@ -149,20 +149,85 @@ variable "alarm_email" {
 
 variable "mos_version" {
   type        = string
-  description = "mountOS package version to install. Empty installs latest."
+  description = "mountOS package version for each package variable that is empty (hub_version, data_version, block_version, client_version). Each package has its own version numbers, so set those four for a pinned deployment. Empty installs latest."
   default     = ""
 
   # The value is pasted unquoted into root shell scripts at first boot.
   validation {
-    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$", var.mos_version))
-    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore, plus and hyphen."
+    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.mos_version))
+    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
   }
 }
 
 variable "mos_installer_sha256" {
   type        = string
-  description = "Optional sha256 of the mountos.sh/install installer script; when set, cloud-init verifies before executing."
+  description = "sha256 of the mountos.sh/install installer script. Boot verifies it before it runs the script. Required when mode = production."
   default     = ""
+
+  validation {
+    condition     = var.mos_installer_sha256 == "" ? var.mode != "production" : can(regex("^[0-9a-fA-F]{64}$", var.mos_installer_sha256))
+    error_message = "mos_installer_sha256 must be the 64 hex digit sha256 of the installer script. It can be empty only when mode = non-production."
+  }
+}
+
+variable "hub_version" {
+  type        = string
+  description = "mountos.hub package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.hub_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.hub_version))
+    error_message = "hub_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "data_version" {
+  type        = string
+  description = "Package version of mountos.data and mountos.gc (one version for both). Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.data_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.data_version))
+    error_message = "data_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "block_version" {
+  type        = string
+  description = "mountos.block package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.block_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.block_version))
+    error_message = "block_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "client_version" {
+  type        = string
+  description = "Client package version for the mount-test clients. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.client_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.client_version))
+    error_message = "client_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "pfkit_version" {
+  type        = string
+  description = "pfkit package version. Empty installs the latest. mos_version does not apply to pfkit."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.pfkit_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.pfkit_version))
+    error_message = "pfkit_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
 }
 
 variable "route53_zone_id" {
@@ -226,6 +291,17 @@ variable "admin_domain" {
   }
 }
 
+variable "admin_client_commit" {
+  type        = string
+  description = "Commit (40 hex digits) of mountos-admin-client that the admin instance builds. Required when admin_client_enabled = true and mode = production. Empty builds the main branch."
+  default     = ""
+
+  validation {
+    condition     = var.admin_client_commit == "" ? !(var.admin_client_enabled && var.mode == "production") : can(regex("^[0-9a-f]{40}$", var.admin_client_commit))
+    error_message = "admin_client_commit must be a 40 hex digit commit. It can be empty only when the admin client is disabled or mode = non-production."
+  }
+}
+
 variable "admin_client_instance_type" {
   type        = string
   description = "EC2 instance type for the admin-client instance (arm64)."
@@ -247,6 +323,11 @@ variable "share_admin_rds_with_region" {
 locals {
   provision_rds = var.admin_db_mode == "provision-rds"
   hub_hashicorp = var.vault_provider == "hashicorp"
+
+  hub_mos_version    = var.hub_version != "" ? var.hub_version : var.mos_version
+  data_mos_version   = var.data_version != "" ? var.data_version : var.mos_version
+  block_mos_version  = var.block_version != "" ? var.block_version : var.mos_version
+  client_mos_version = var.client_version != "" ? var.client_version : var.mos_version
   # Root token for every provisioned resource name / secret path. Empty
   # resource_prefix keeps names byte-identical to the unprefixed default.
   name_root = var.resource_prefix != "" ? "mountos-${var.resource_prefix}" : "mountos"

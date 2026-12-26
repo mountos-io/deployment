@@ -17,8 +17,9 @@ resource "google_service_account" "blockserv" {
 }
 
 # ---------- byo Vault (region_vault_provider = hashicorp) ----------
-# All region services read the same region Vault CA + AppRole secret_id (same
-# region AppRole) that Terraform publishes to Secret Manager (secrets.tf).
+# All region services read the same region Vault CA. blockserv reads the
+# secret_id of its own AppRole when block_vault_role_id is set, else the region
+# one (secrets.tf).
 
 locals {
   region_hashicorp_readers = local.region_hashicorp ? merge(
@@ -28,10 +29,17 @@ locals {
 }
 
 resource "google_secret_manager_secret_iam_member" "region_secret_id_reader" {
-  for_each  = local.region_hashicorp_readers
+  for_each  = { for k, v in local.region_hashicorp_readers : k => v if k != "blockserv" || !local.block_own_role }
   secret_id = google_secret_manager_secret.region_vault_secret_id[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = each.value
+}
+
+resource "google_secret_manager_secret_iam_member" "block_secret_id_reader" {
+  count     = local.region_hashicorp && local.block_own_role && var.block_enable ? 1 : 0
+  secret_id = google_secret_manager_secret.block_vault_secret_id[0].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.blockserv[0].email}"
 }
 
 resource "google_secret_manager_secret_iam_member" "region_vault_ca_reader" {

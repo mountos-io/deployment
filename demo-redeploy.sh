@@ -11,7 +11,8 @@
 # any time that happens, not a one-off workaround. It:
 #   1. builds the named services (linux-arm64) from a git ref in an isolated worktree,
 #   2. relays each binary through the wasabi-stage bucket (SSM has no direct file transfer
-#      and these instances have no SSH), presigned GET only, deleted after use,
+#      and these instances have no SSH), presigned GET only, deleted after use. SSM keeps the
+#      URL in its command history, so the URL expires after 5 minutes,
 #   3. swaps the binary + restarts the service on every matching running instance via SSM,
 #   4. sha256-verifies the on-box binary against the local build before declaring success.
 #
@@ -53,7 +54,7 @@ relay_upload() {
   AWS_REGION= aws s3api put-object --profile "$RELAY_PROFILE" --endpoint-url "$RELAY_ENDPOINT" \
     --bucket "$RELAY_BUCKET" --key "$key" --body "$file" >/dev/null
   AWS_REGION= aws s3 presign "s3://$RELAY_BUCKET/$key" --profile "$RELAY_PROFILE" \
-    --endpoint-url "$RELAY_ENDPOINT" --expires-in 900
+    --endpoint-url "$RELAY_ENDPOINT" --expires-in 300
 }
 
 relay_cleanup() {
@@ -75,37 +76,55 @@ deploy_binary() {
   sha="$(shasum -a 256 "$local_bin" | awk '{print $1}')"
   key="demoredeploy-$svc-$SHA-$(basename "$local_bin")-$iid"
   url="$(relay_upload "$local_bin" "$key")"
-  local doc_file="/tmp/demoredeploy-doc-$$.json"
+  local doc_file
+  doc_file="$(mktemp)"
   URL="$url" SVC="$svc" UNIT="$unit" DOC_FILE="$doc_file" python3 -c "
 import json, os
 url, svc, unit = os.environ['URL'], os.environ['SVC'], os.environ['UNIT']
-cmds = ['set -euo pipefail', f'curl -fsSL \'{url}\' -o /tmp/{svc}.new', f'chmod +x /tmp/{svc}.new']
+cmds = ['set -euo pipefail']
 if unit:
-    # systemd-managed (appserv/dataserv/blockserv): stop before swap, restart after.
+    # systemd-managed (appserv/dataserv/blockserv): write to the path that the unit
+    # starts, stop before swap, restart after.
+    cmds.append(f'dest=\$(grep -m1 ^ExecStart= /etc/systemd/system/{unit}.service | cut -d= -f2 | cut -d\" \" -f1)')
+else:
+    cmds.append(f'dest=/usr/local/bin/{svc}')
+# The download goes to a new file beside the target, so the rename is atomic and no
+# other user can prepare the file.
+cmds += ['new=\$(mktemp \"\$dest.XXXXXX\")', f'curl -fsSL \'{url}\' -o \"\$new\"', 'chmod 0755 \"\$new\"']
+if unit:
     cmds.append(f'systemctl stop {unit}')
-cmds.append(f'mv -f /tmp/{svc}.new /usr/local/bin/{svc}')
+cmds.append('mv -f \"\$new\" \"\$dest\"')
 if unit:
     cmds += [f'systemctl start {unit}', 'sleep 2']
 # mfuse on the mount-test client: not a service, no daemon to restart -- just swap
 # the binary. An operator's already-running mount keeps its own in-memory copy;
 # only the NEXT 'mountos mount' picks up the new one.
-cmds.append(f'sha256sum /usr/local/bin/{svc}')
+cmds.append('sha256sum \"\$dest\"')
 json.dump({'commands': cmds}, open(os.environ['DOC_FILE'], 'w'))
-" || { echo "  FAIL $iid ($svc): could not build command doc" >&2; return 1; }
+" || { rm -f "$doc_file"; echo "  FAIL $iid ($svc): could not build command doc" >&2; return 1; }
   cmd_id="$(aws ssm send-command --profile "$AWS_PROFILE" --region "$AWS_REGION" \
     --instance-ids "$iid" --document-name AWS-RunShellScript \
     --parameters "file://$doc_file" \
-    --query 'Command.CommandId' --output text)"
+    --query 'Command.CommandId' --output text)" || { rm -f "$doc_file"; echo "  FAIL $iid ($svc): send-command failed" >&2; return 1; }
   rm -f "$doc_file"
-  sleep 8
-  status="$(aws ssm get-command-invocation --profile "$AWS_PROFILE" --region "$AWS_REGION" \
-    --command-id "$cmd_id" --instance-id "$iid" --query 'Status' --output text)"
+  # Poll until the command reaches a final state. The relay object stays until then.
   local tries=0
-  while [ "$status" = "InProgress" ] && [ "$tries" -lt 6 ]; do
+  status=Pending
+  while [ "$tries" -lt 40 ]; do
     sleep 5; tries=$((tries+1))
+    # The invocation can be absent for a moment after send-command.
     status="$(aws ssm get-command-invocation --profile "$AWS_PROFILE" --region "$AWS_REGION" \
-      --command-id "$cmd_id" --instance-id "$iid" --query 'Status' --output text)"
+      --command-id "$cmd_id" --instance-id "$iid" --query 'Status' --output text)" || status=Pending
+    case "$status" in
+      Pending|InProgress|Delayed|Cancelling) ;;
+      *) break ;;
+    esac
   done
+  case "$status" in
+    Pending|InProgress|Delayed|Cancelling)
+      echo "  FAIL $iid ($svc): command $cmd_id is still $status. Relay object $key is kept; delete it when the command ends." >&2
+      return 1 ;;
+  esac
   local remote_sha
   remote_sha="$(aws ssm get-command-invocation --profile "$AWS_PROFILE" --region "$AWS_REGION" \
     --command-id "$cmd_id" --instance-id "$iid" --query 'StandardOutputContent' --output text | awk '{print $1}')"
@@ -147,23 +166,29 @@ for svc in "${SVC_LIST[@]}"; do
   esac
 done
 
+# built <service> <role> -> local binary of this git ref, under its public or internal name
+built() {
+  local dir="$WORKTREE/bin/linux-arm64" public="${MFUSE_BINARY_NAME:-mountos}.$2"
+  if [ -f "$dir/$public" ]; then echo "$dir/$public"; else echo "$dir/$1"; fi
+}
+
 echo "[3/4] deploying"
 rc=0
 for svc in "${SVC_LIST[@]}"; do
   case "$svc" in
     appserv)
       for iid in $(instance_ids "*appserv*"); do
-        deploy_binary "$WORKTREE/bin/linux-arm64/appserv" appserv appserv "$iid" || rc=1
+        deploy_binary "$(built appserv hub)" appserv appserv "$iid" || rc=1
       done
       ;;
     dataserv)
       for iid in $(instance_ids "*dataserv*"); do
-        deploy_binary "$WORKTREE/bin/linux-arm64/dataserv" dataserv dataserv "$iid" || rc=1
+        deploy_binary "$(built dataserv data)" dataserv dataserv "$iid" || rc=1
       done
       ;;
     blockserv)
       for iid in $(instance_ids "*blockserv*"); do
-        deploy_binary "$WORKTREE/bin/linux-arm64/blockserv" blockserv blockserv "$iid" || rc=1
+        deploy_binary "$(built blockserv block)" blockserv blockserv "$iid" || rc=1
       done
       ;;
     mfuse)

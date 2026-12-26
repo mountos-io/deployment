@@ -90,12 +90,12 @@ resource "aws_lb_target_group" "appserv_http" {
   vpc_id      = aws_vpc.main.id
   target_type = "instance"
 
-  # Re-encrypt to appserv (self-signed). Listener-alive probe: any non-5xx means
-  # appserv is up; tolerant of auth-behavior changes, still fails on 5xx.
+  # Re-encrypt to appserv (self-signed). /ready answers 200 only when the hub
+  # can serve, database included.
   health_check {
     protocol = "HTTPS"
-    path     = "/api/v1/me"
-    matcher  = "200-499"
+    path     = "/ready"
+    matcher  = "200"
   }
 
   tags = { Name = "${local.name_root}-appserv-http" }

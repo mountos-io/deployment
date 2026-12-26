@@ -136,26 +136,38 @@ resource "azurerm_application_gateway" "hub" {
     name = "appserv"
   }
 
-  # Re-encrypt: App Gateway terminates client TLS, re-encrypts to appserv:8443 (self-signed).
+  # The CA of the hub server certificate (bootstrap/azure-hub-cert.sh).
+  dynamic "trusted_root_certificate" {
+    for_each = var.hub_backend_ca_pem != "" ? [var.hub_backend_ca_pem] : []
+    content {
+      name = "hub-ca"
+      data = trusted_root_certificate.value
+    }
+  }
+
+  # Re-encrypt: the gateway ends client TLS and connects to appserv:8443 with TLS.
+  # The server certificate is for host_name and is signed by the CA above.
   backend_http_settings {
-    name                  = "appserv-https"
-    cookie_based_affinity = "Disabled"
-    port                  = 8443
-    protocol              = "Https"
-    request_timeout       = 30
-    probe_name            = "appserv-health"
+    name                           = "appserv-https"
+    cookie_based_affinity          = "Disabled"
+    port                           = 8443
+    protocol                       = "Https"
+    request_timeout                = 30
+    probe_name                     = "appserv-health"
+    host_name                      = var.hub_domain
+    trusted_root_certificate_names = var.hub_backend_ca_pem != "" ? ["hub-ca"] : []
   }
 
   probe {
     name                                      = "appserv-health"
     protocol                                  = "Https"
-    path                                      = "/api/v1/me"
+    path                                      = "/ready"
     interval                                  = 10
     timeout                                   = 5
     unhealthy_threshold                       = 3
     pick_host_name_from_backend_http_settings = true
     match {
-      status_code = ["200-499"]
+      status_code = ["200"]
     }
   }
 
@@ -167,6 +179,22 @@ resource "azurerm_application_gateway" "hub" {
     ssl_certificate_name           = "hub"
   }
 
+  # The gateway writes X-Forwarded-For entries as ip:port, which appserv cannot
+  # read. This rule writes addresses only.
+  rewrite_rule_set {
+    name = "client-ip"
+
+    rewrite_rule {
+      name          = "forwarded-for"
+      rule_sequence = 100
+
+      request_header_configuration {
+        header_name  = "X-Forwarded-For"
+        header_value = "{var_add_x_forwarded_for_proxy}"
+      }
+    }
+  }
+
   request_routing_rule {
     name                       = "hub"
     priority                   = 100
@@ -174,12 +202,17 @@ resource "azurerm_application_gateway" "hub" {
     http_listener_name         = "https"
     backend_address_pool_name  = "appserv"
     backend_http_settings_name = "appserv-https"
+    rewrite_rule_set_name      = "client-ip"
   }
 
   lifecycle {
     precondition {
       condition     = var.hub_certificate_secret_id != ""
       error_message = "Set hub_certificate_secret_id — Azure has no zero-touch managed-cert primitive; bring your own certificate via Key Vault."
+    }
+    precondition {
+      condition     = var.hub_backend_ca_pem != ""
+      error_message = "Set hub_backend_ca_pem. First create the hub Key Vault (terraform apply -target=azurerm_key_vault.hub), then run `make hub-cert` and copy the value that it prints. See the README, Quick start."
     }
   }
 }
@@ -210,10 +243,9 @@ resource "azurerm_lb_backend_address_pool" "appserv_srpc" {
   loadbalancer_id = azurerm_lb.appserv_srpc.id
 }
 
-# Probe traffic originates from 168.63.129.16 (service tag AzureLoadBalancer),
-# admitted by every NSG's default AllowAzureLoadBalancerInBound rule — the hub
-# NSG defines no custom Deny that could override it, so no explicit allow is
-# needed (unlike AWS, where NLB health checks needed their own SG rule).
+# Probe traffic originates from 168.63.129.16 (service tag AzureLoadBalancer).
+# The VirtualNetwork tag also holds that address, so firewall.tf allows it above
+# the deny rule for the VNet.
 resource "azurerm_lb_probe" "appserv_health" {
   name                = "appserv-srpc"
   loadbalancer_id     = azurerm_lb.appserv_srpc.id

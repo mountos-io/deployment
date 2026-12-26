@@ -4,6 +4,7 @@
 # Client-supplied / generated — never commit.
 answers.env
 *secrets.local.json
+hub-ca.local.*
 *.wrapped-token
 
 # Terraform state + vars (client owns these in their own remote backend).

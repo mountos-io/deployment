@@ -104,7 +104,7 @@ locals {
 
 data "aws_iam_policy_document" "appserv_secretstore" {
   statement {
-    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    actions   = ["secretsmanager:GetSecretValue"]
     resources = local.appserv_secret_arns
   }
   # SecretStore.Ping probes with ListSecrets (metadata-only, cannot read values).
@@ -123,7 +123,7 @@ resource "aws_iam_role_policy" "appserv_secretstore" {
 
 data "aws_iam_policy_document" "dataserv_secretstore" {
   statement {
-    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    actions   = ["secretsmanager:GetSecretValue"]
     resources = local.dataserv_secret_read_arns
   }
   statement {
@@ -149,7 +149,7 @@ resource "aws_iam_role_policy" "dataserv_secretstore" {
 
 data "aws_iam_policy_document" "region_worker_secretstore" {
   statement {
-    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    actions   = ["secretsmanager:GetSecretValue"]
     resources = local.region_worker_secret_arns
   }
   statement {
@@ -167,7 +167,7 @@ resource "aws_iam_role_policy" "blockserv_secretstore" {
 
 data "aws_iam_policy_document" "admin_client_secretstore" {
   statement {
-    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    actions   = ["secretsmanager:GetSecretValue"]
     resources = local.admin_client_secret_arns
   }
   statement {

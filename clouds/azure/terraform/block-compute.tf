@@ -94,37 +94,46 @@ resource "azurerm_linux_virtual_machine" "blockserv" {
   # custom_data is ForceNew on azurerm_linux_virtual_machine, so ANY change that
   # reaches this template replaces the VM. That is the convergence behaviour we
   # want (GCP needs an explicit replace trigger to match), but note the blast
-  # radius: for_each replaces every member in the SAME apply, so an
-  # active-active copyset mesh goes down together. The cache disk and the
+  # radius: for_each replaces every member in the SAME apply, so a
+  # whole copyset goes down together. The cache disk and the
   # static public IP survive; availability does not.
   # Use `make block-roll` instead of a bare apply once the mesh is serving: it
   # walks the members one at a time so the rest keep answering.
   custom_data = base64encode(templatefile("${path.module}/block-cloud-init.blockserv.sh.tftpl", {
-    vault_provider          = var.region_vault_provider
-    vault_addr              = var.region_vault_addr
-    vault_role_id           = var.region_vault_role_id
-    vault_ca_source         = local.region_vault_ca_source
-    key_vault_uri           = azurerm_key_vault.region.vault_uri
-    region_vault_ca_secret  = "${local.name_root}-region-vault-ca"
-    region_secret_id_secret = "${local.name_root}-region-vault-secret-id"
-    identity_client_id      = azurerm_user_assigned_identity.blockserv[0].client_id
-    region_cluster_id       = var.region_cluster_id
-    srpc_addr               = "${azurerm_lb.appserv_srpc.frontend_ip_configuration[0].private_ip_address}:9443"
-    advertise_addr          = azurerm_public_ip.blockserv[each.key].ip_address
-    block_volume_id         = each.value.block_volume_id
-    delete_mode             = var.block_delete_mode
-    mos_version             = var.mos_version
-    mos_installer_sha256    = var.mos_installer_sha256
-    resource_prefix         = var.resource_prefix
+    vault_provider         = var.region_vault_provider
+    vault_addr             = var.region_vault_addr
+    vault_role_id          = local.block_vault_role_id
+    vault_ca_source        = local.region_vault_ca_source
+    key_vault_uri          = azurerm_key_vault.region.vault_uri
+    region_vault_ca_secret = "${local.name_root}-region-vault-ca"
+    block_secret_id_secret = local.block_secret_id_name
+    mode                   = var.mode
+    identity_client_id     = azurerm_user_assigned_identity.blockserv[0].client_id
+    region_cluster_id      = var.region_cluster_id
+    srpc_addr              = "${azurerm_lb.appserv_srpc.frontend_ip_configuration[0].private_ip_address}:9443"
+    advertise_addr         = azurerm_public_ip.blockserv[each.key].ip_address
+    block_volume_id        = each.value.block_volume_id
+    delete_mode            = var.block_delete_mode
+    mos_version            = local.block_mos_version
+    mos_installer_sha256   = var.mos_installer_sha256
+    resource_prefix        = var.resource_prefix
   }))
 
   depends_on = [
     azurerm_key_vault_secret.region_vault_secret_id,
+    azurerm_key_vault_secret.block_vault_secret_id,
     azurerm_key_vault_secret.region_vault_ca_byo,
     azurerm_role_assignment.blockserv_ca_reader,
     azurerm_role_assignment.blockserv_secret_id_reader,
     azurerm_role_assignment.blockserv_secretstore,
   ]
+
+  lifecycle {
+    precondition {
+      condition     = local.region_hashicorp || (var.block_vault_role_id == "" && var.block_vault_secret_id == "")
+      error_message = "block_vault_role_id and block_vault_secret_id are only for region_vault_provider = hashicorp."
+    }
+  }
 }
 
 resource "azurerm_virtual_machine_data_disk_attachment" "blockserv_cache" {

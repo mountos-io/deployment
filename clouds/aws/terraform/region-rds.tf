@@ -51,6 +51,28 @@ resource "aws_db_parameter_group" "region" {
   }
 }
 
+# Same model as the admin DB password (rds.tf): never managed by RDS, never in
+# tfstate, written only when region_db_password_version changes. region-seed.sh
+# reads the secret through the region_db_secret_arn output.
+ephemeral "random_password" "region_db" {
+  count   = local.region_provision_rds ? 1 : 0
+  length  = 32
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "region_db_password" {
+  count = local.region_provision_rds ? 1 : 0
+  name  = "${local.name_root}-region-db-password"
+  tags  = { Name = "${local.name_root}-region-db-password" }
+}
+
+resource "aws_secretsmanager_secret_version" "region_db_password" {
+  count                    = local.region_provision_rds ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.region_db_password[0].id
+  secret_string_wo         = jsonencode({ password = ephemeral.random_password.region_db[0].result })
+  secret_string_wo_version = var.region_db_password_version
+}
+
 resource "aws_db_instance" "region" {
   count                      = local.region_provision_rds ? 1 : 0
   identifier                 = "${local.name_root}-region"
@@ -74,12 +96,8 @@ resource "aws_db_instance" "region" {
   multi_az                   = var.mode == "production"
   tags                       = { Name = "${local.name_root}-region" }
 
-  # AWS generates and rotates the master password in Secrets Manager; it is
-  # never a Terraform value, so it never lands in tfstate or user_data. The
-  # secret ARN is read at seed time (see bootstrap/region-seed.sh) by the
-  # operator, not by instances — dataserv gets its DSN from Vault, never from
-  # Secrets Manager directly.
-  manage_master_user_password = true
+  password_wo         = ephemeral.random_password.region_db[0].result
+  password_wo_version = var.region_db_password_version
 
   # No prevent_destroy: see rds.tf's admin resource for why.
 }

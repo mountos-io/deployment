@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+# GCP runs this script at every boot. Provisioning runs once, and the units start the
+# services again after a restart. The marker is written last, so a failed first boot runs
+# again.
+MARKER=/var/lib/mountos-provisioned
+[ ! -e "$MARKER" ] || exit 0
+
 apt-get update -y
 apt-get install -y curl jq openssl xfsprogs ethtool
 
@@ -110,14 +116,14 @@ meta() { curl -fsSL -H "Metadata-Flavor: Google" "http://metadata.google.interna
 TOKEN="$(meta 'instance/service-accounts/default/token' | jq -r .access_token)"
 if [ "$CA_SECRET" != "-" ]; then
   CA_FILE=/etc/mountos/vault-ca.pem
-  curl -fsSL -H "Authorization: Bearer $TOKEN" \
+  curl -fsSL -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") \
     "https://secretmanager.googleapis.com/v1/projects/$PROJECT/secrets/$CA_SECRET/versions/latest:access" \
     2>/dev/null | jq -r '.payload.data // empty' | base64 -d > "$CA_FILE" 2>/dev/null || true
   if [ ! -s "$CA_FILE" ] || ! openssl x509 -in "$CA_FILE" -noout 2>/dev/null; then
     echo "waiting for Vault CA secret $CA_SECRET" >&2; exit 1
   fi
 fi
-SID="$(curl -fsSL -H "Authorization: Bearer $TOKEN" \
+SID="$(curl -fsSL -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") \
   "https://secretmanager.googleapis.com/v1/projects/$PROJECT/secrets/$SECRET_ID_SECRET/versions/latest:access" \
   2>/dev/null | jq -r '.payload.data // empty' | base64 -d 2>/dev/null || true)"
 if [ -z "$SID" ]; then
@@ -161,23 +167,62 @@ CLOUD_PROVIDER=gcp
 EOF
 chmod 0600 /etc/mountos/blockserv.env
 
-# Install blockserv. No db (data-plane node). No license file (hublicense model).
+# Install blockserv. No db (data-plane node). No license file.
 curl -fsSL https://mountos.sh/install -o /tmp/mos-install.sh
-if [ -n "${mos_installer_sha256}" ]; then echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch"; exit 1; }; else echo "WARN: mos_installer_sha256 unset; installing without verification"; fi
+if [ -n "${mos_installer_sha256}" ]; then
+  echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch" >&2; exit 1; }
+elif [ "${mode}" = "production" ]; then
+  echo "mos_installer_sha256 is required in production mode; not installing" >&2
+  exit 1
+else
+  echo "WARN: mos_installer_sha256 unset; installing without verification" >&2
+fi
 %{ if mos_version != "" ~}
-bash /tmp/mos-install.sh --pkg mountos-blockserv --version ${mos_version}
+bash /tmp/mos-install.sh --pkg mountos.block --version ${mos_version}
 %{ else ~}
-bash /tmp/mos-install.sh --pkg mountos-blockserv
+bash /tmp/mos-install.sh --pkg mountos.block
 %{ endif ~}
 
 %{ if vault_provider == "hashicorp" ~}
 # Pre-create the secret env file so the unit's optional EnvironmentFile always exists.
-install -m 0600 /dev/null /etc/mountos/blockserv.secret.env
+[ -e /etc/mountos/blockserv.secret.env ] || install -m 0600 /dev/null /etc/mountos/blockserv.secret.env
 %{ endif ~}
+
+# Memory safety for every server unit: the OS must not OOM-kill it, and a swap file absorbs
+# memory pressure (min(RAM, 8 GiB)). Never set MemoryMax on these units, it kills instead of
+# swapping. vm.* keys live in their own file, 90-mountos-net.conf belongs to the UDP host tuning.
+if [ ! -e /swapfile ]; then
+  SIZE_MIB=$(awk '/MemTotal/ {m=int($2/1024); print (m>8192)?8192:m}' /proc/meminfo)
+  fallocate -l "$SIZE_MIB"M /swapfile || dd if=/dev/zero of=/swapfile bs=1M count="$SIZE_MIB"
+  chmod 600 /swapfile
+  mkswap /swapfile >/dev/null
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw,pri=10,nofail 0 0' >>/etc/fstab
+fi
+cat >/etc/sysctl.d/91-mountos-mem.conf <<'EOF'
+vm.swappiness = 10
+vm.overcommit_memory = 0
+EOF
+sysctl --system >/dev/null || echo "WARN: sysctl --system reported errors; check /etc/sysctl.d/91-mountos-mem.conf" >&2
+
+# Path of an installed server binary. $1 is the public name, $2 the name that an older
+# mos_version installs. When both files are present, the newer one wins.
+server_bin() {
+  local new="/usr/local/bin/$1" old="/usr/local/bin/$2"
+  if [ -x "$new" ] && { [ ! -x "$old" ] || [ ! "$old" -nt "$new" ]; }; then
+    echo "$new"
+  elif [ -x "$old" ]; then
+    echo "$old"
+  else
+    echo "neither $new nor $old is installed" >&2
+    return 1
+  fi
+}
+BLOCK_BIN=$(server_bin mountos.block blockserv)
 
 cat >/etc/systemd/system/blockserv.service <<EOF
 [Unit]
-Description=mountOS blockserv
+Description=mountos.block
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -186,15 +231,17 @@ StartLimitIntervalSec=0
 EnvironmentFile=/etc/mountos/blockserv.env
 %{ if vault_provider == "hashicorp" ~}
 EnvironmentFile=-/etc/mountos/blockserv.secret.env
-ExecStartPre=/usr/local/bin/mos-fetch-vault-config.sh ${project_id} %{ if vault_ca_source == "secret" }${region_vault_ca_secret}%{ else }-%{ endif } ${region_secret_id_secret} /etc/mountos/blockserv.secret.env
+ExecStartPre=/usr/local/bin/mos-fetch-vault-config.sh ${project_id} %{ if vault_ca_source == "secret" }${region_vault_ca_secret}%{ else }-%{ endif } ${block_secret_id_secret} /etc/mountos/blockserv.secret.env
 %{ endif ~}
-ExecStart=/usr/local/bin/blockserv
+ExecStart=$BLOCK_BIN
 # Every client connection, peer connection, block file and gateway socket uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
 # The service leaves discovery and ends its requests at SIGTERM, then stops its
 # upload workers. Do not make the stop time shorter.
 TimeoutStopSec=150
+OOMScoreAdjust=-900
+MemorySwapMax=infinity
 RestartSec=10
 
 [Install]
@@ -202,5 +249,7 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now blockserv
+systemctl enable --now --no-block blockserv
 systemctl show blockserv -p LimitNOFILE
+
+touch "$MARKER"

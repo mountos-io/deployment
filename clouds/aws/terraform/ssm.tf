@@ -19,6 +19,15 @@ resource "aws_ssm_parameter" "region_secret_id" {
   tags   = { Name = "${local.name_root}-region-secret-id" }
 }
 
+resource "aws_ssm_parameter" "block_secret_id" {
+  count  = local.region_hashicorp && var.block_vault_secret_id != "" ? 1 : 0
+  name   = local.block_secret_id_param
+  type   = "SecureString"
+  value  = var.block_vault_secret_id
+  key_id = aws_kms_key.region.arn
+  tags   = { Name = "${local.name_root}-block-secret-id" }
+}
+
 # byo Vault with a PRIVATE CA (hashicorp provider only): Terraform publishes
 # the operator-supplied CA so instances can trust it. Public-CA byo Vaults
 # leave the pem empty (instances then use system CAs and skip the fetch).

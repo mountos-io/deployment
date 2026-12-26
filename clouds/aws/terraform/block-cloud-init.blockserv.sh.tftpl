@@ -6,7 +6,7 @@ set -euo pipefail
 dnf install -y ethtool
 
 # blockserv reads service config from the region Vault (mountos/blockserv) at boot
-# via the SAME region AppRole as dataserv. Only the bootstrap env below is local.
+# via its own AppRole (hashicorp) or instance role. Only the bootstrap env below is local.
 
 # Throughput-oriented cache volume at /mnt/blockcache. Wait for /dev/sdf to attach,
 # format XFS only if not already a filesystem, mount with the blockserv I/O options.
@@ -183,18 +183,25 @@ CLOUD_PROVIDER=aws
 EOF
 chmod 0600 /etc/mountos/blockserv.env
 
-# Install blockserv. No db (data-plane node). No license file (hublicense model).
+# Install blockserv. No db (data-plane node). No license file.
 curl -fsSL https://mountos.sh/install -o /tmp/mos-install.sh
-if [ -n "${mos_installer_sha256}" ]; then echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch"; exit 1; }; else echo "WARN: mos_installer_sha256 unset; installing without verification"; fi
+if [ -n "${mos_installer_sha256}" ]; then
+  echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch" >&2; exit 1; }
+elif [ "${mode}" = "production" ]; then
+  echo "mos_installer_sha256 is required in production mode; not installing" >&2
+  exit 1
+else
+  echo "WARN: mos_installer_sha256 unset; installing without verification" >&2
+fi
 %{ if mos_version != "" ~}
-bash /tmp/mos-install.sh --pkg mountos-blockserv --version ${mos_version}
+bash /tmp/mos-install.sh --pkg mountos.block --version ${mos_version}
 %{ else ~}
-bash /tmp/mos-install.sh --pkg mountos-blockserv
+bash /tmp/mos-install.sh --pkg mountos.block
 %{ endif ~}
 
 %{ if vault_provider == "hashicorp" ~}
 # Pre-create the secret env file so the unit's optional EnvironmentFile always exists.
-install -m 0600 /dev/null /etc/mountos/blockserv.secret.env
+[ -e /etc/mountos/blockserv.secret.env ] || install -m 0600 /dev/null /etc/mountos/blockserv.secret.env
 %{ endif ~}
 
 # Memory safety for every server unit: the OS must not OOM-kill it, and a swap file absorbs
@@ -214,9 +221,24 @@ vm.overcommit_memory = 0
 EOF
 sysctl --system >/dev/null || echo "WARN: sysctl --system reported errors; check /etc/sysctl.d/91-mountos-mem.conf" >&2
 
+# Path of an installed server binary. $1 is the public name, $2 the name that an older
+# mos_version installs. When both files are present, the newer one wins.
+server_bin() {
+  local new="/usr/local/bin/$1" old="/usr/local/bin/$2"
+  if [ -x "$new" ] && { [ ! -x "$old" ] || [ ! "$old" -nt "$new" ]; }; then
+    echo "$new"
+  elif [ -x "$old" ]; then
+    echo "$old"
+  else
+    echo "neither $new nor $old is installed" >&2
+    return 1
+  fi
+}
+BLOCK_BIN=$(server_bin mountos.block blockserv)
+
 cat >/etc/systemd/system/blockserv.service <<EOF
 [Unit]
-Description=mountOS blockserv
+Description=mountos.block
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -225,9 +247,9 @@ StartLimitIntervalSec=0
 EnvironmentFile=/etc/mountos/blockserv.env
 %{ if vault_provider == "hashicorp" ~}
 EnvironmentFile=-/etc/mountos/blockserv.secret.env
-ExecStartPre=/usr/local/bin/mos-fetch-vault-config.sh %{ if vault_ca_source == "ssm" }/${name_root}/region/vault-ca%{ else }-%{ endif } /${name_root}/region/vault-secret-id ${region} /etc/mountos/blockserv.secret.env
+ExecStartPre=/usr/local/bin/mos-fetch-vault-config.sh %{ if vault_ca_source == "ssm" }/${name_root}/region/vault-ca%{ else }-%{ endif } ${block_secret_id_param} ${region} /etc/mountos/blockserv.secret.env
 %{ endif ~}
-ExecStart=/usr/local/bin/blockserv
+ExecStart=$BLOCK_BIN
 # Every client connection, peer connection, block file and gateway socket uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
@@ -243,5 +265,5 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now blockserv
+systemctl enable --now --no-block blockserv
 systemctl show blockserv -p LimitNOFILE

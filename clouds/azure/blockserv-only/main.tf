@@ -24,7 +24,7 @@
 # the hub address must be reachable from the Azure public IPs.
 
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.9"
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
@@ -82,7 +82,11 @@ variable "resource_prefix" {
 variable "region_cluster_id" {
   type        = string
   description = "REGION_CLUSTER_ID of the hub region these members belong to."
-  default     = ""
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.region_cluster_id))
+    error_message = "region_cluster_id must be the region cluster UUID."
+  }
 }
 
 variable "srpc_addr" {
@@ -105,7 +109,7 @@ variable "block_members" {
 
 variable "client_cidrs" {
   type        = list(string)
-  description = "CIDRs allowed to reach the data ports (TCP 9100 and 9101, UDP 9102 and 9103). Use /32 addresses of the clients. SSH is never opened."
+  description = "CIDRs allowed to reach the data ports (TCP 9100, UDP 9102). Use /32 addresses of the clients and of the data nodes. The peer ports are open to the members only. SSH is never opened."
   default     = []
 }
 
@@ -150,15 +154,43 @@ variable "mos_version" {
   default     = ""
 
   validation {
-    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$", var.mos_version))
-    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore, plus and hyphen."
+    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.mos_version))
+    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "block_version" {
+  type        = string
+  description = "mountos.block package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.block_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.block_version))
+    error_message = "block_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "mode" {
+  type        = string
+  description = "production requires mos_installer_sha256."
+  default     = "production"
+
+  validation {
+    condition     = contains(["production", "non-production"], var.mode)
+    error_message = "mode must be production or non-production."
   }
 }
 
 variable "mos_installer_sha256" {
   type        = string
-  description = "SHA-256 of the installer script. Empty skips verification and logs a warning."
+  description = "sha256 of the mountos.sh/install installer script. Boot verifies it before it runs the script. Required when mode = production."
   default     = ""
+
+  validation {
+    condition     = var.mos_installer_sha256 == "" ? var.mode != "production" : can(regex("^[0-9a-fA-F]{64}$", var.mos_installer_sha256))
+    error_message = "mos_installer_sha256 must be the 64 hex digit sha256 of the installer script. It can be empty only when mode = non-production."
+  }
 }
 
 variable "admin_ssh_public_key" {
@@ -185,6 +217,8 @@ variable "tags" {
 
 locals {
   members = { for m in var.block_members : m.block_volume_id => m }
+
+  block_mos_version = var.block_version != "" ? var.block_version : var.mos_version
 }
 
 data "azurerm_client_config" "current" {}
@@ -222,7 +256,8 @@ resource "azurerm_network_security_group" "main" {
 }
 
 # The default NSG rules already allow VNet-internal traffic, which covers peer
-# replication on 9101 between members of one copyset.
+# replication between members over private addresses. The peer rules below cover
+# members that dial the public address of each other.
 resource "azurerm_network_security_rule" "client_tcp" {
   count                       = length(var.client_cidrs) > 0 ? 1 : 0
   name                        = "client-tcp"
@@ -233,7 +268,7 @@ resource "azurerm_network_security_rule" "client_tcp" {
   access                      = "Allow"
   protocol                    = "Tcp"
   source_port_range           = "*"
-  destination_port_ranges     = ["9100", "9101"]
+  destination_port_range      = "9100"
   source_address_prefixes     = var.client_cidrs
   destination_address_prefix  = "*"
 }
@@ -248,8 +283,38 @@ resource "azurerm_network_security_rule" "client_udp" {
   access                      = "Allow"
   protocol                    = "Udp"
   source_port_range           = "*"
-  destination_port_ranges     = ["9102", "9103"]
+  destination_port_range      = "9102"
   source_address_prefixes     = var.client_cidrs
+  destination_address_prefix  = "*"
+}
+
+resource "azurerm_network_security_rule" "peer_tcp" {
+  count                       = length(local.members) > 0 ? 1 : 0
+  name                        = "peer-tcp"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = azurerm_network_security_group.main.name
+  priority                    = 101
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_range      = "9101"
+  source_address_prefixes     = [for ip in azurerm_public_ip.member : ip.ip_address]
+  destination_address_prefix  = "*"
+}
+
+resource "azurerm_network_security_rule" "peer_udp" {
+  count                       = length(local.members) > 0 ? 1 : 0
+  name                        = "peer-udp"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = azurerm_network_security_group.main.name
+  priority                    = 111
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Udp"
+  source_port_range           = "*"
+  destination_port_range      = "9103"
+  source_address_prefixes     = [for ip in azurerm_public_ip.member : ip.ip_address]
   destination_address_prefix  = "*"
 }
 
@@ -397,24 +462,26 @@ resource "azurerm_linux_virtual_machine" "member" {
   }
 
   # custom_data is ForceNew: a template or variable change replaces every member
-  # in one apply. Use -target to roll members one at a time once they serve.
+  # in one apply. Once they serve, roll them one at a time with -target on the VM
+  # and on its data disk attachment, and never both members of one copyset.
   custom_data = base64encode(templatefile("${path.module}/../terraform/block-cloud-init.blockserv.sh.tftpl", {
-    vault_provider          = "azure"
-    vault_addr              = ""
-    vault_role_id           = ""
-    vault_ca_source         = ""
-    key_vault_uri           = azurerm_key_vault.main.vault_uri
-    region_vault_ca_secret  = ""
-    region_secret_id_secret = ""
-    identity_client_id      = azurerm_user_assigned_identity.blockserv.client_id
-    region_cluster_id       = var.region_cluster_id
-    srpc_addr               = var.srpc_addr
-    advertise_addr          = azurerm_public_ip.member[each.key].ip_address
-    block_volume_id         = each.key
-    delete_mode             = var.delete_mode
-    mos_version             = var.mos_version
-    mos_installer_sha256    = var.mos_installer_sha256
-    resource_prefix         = var.resource_prefix
+    vault_provider         = "azure"
+    vault_addr             = ""
+    vault_role_id          = ""
+    vault_ca_source        = ""
+    key_vault_uri          = azurerm_key_vault.main.vault_uri
+    region_vault_ca_secret = ""
+    block_secret_id_secret = ""
+    mode                   = var.mode
+    identity_client_id     = azurerm_user_assigned_identity.blockserv.client_id
+    region_cluster_id      = var.region_cluster_id
+    srpc_addr              = var.srpc_addr
+    advertise_addr         = azurerm_public_ip.member[each.key].ip_address
+    block_volume_id        = each.key
+    delete_mode            = var.delete_mode
+    mos_version            = local.block_mos_version
+    mos_installer_sha256   = var.mos_installer_sha256
+    resource_prefix        = var.resource_prefix
   }))
 
   depends_on = [azurerm_role_assignment.blockserv_secrets]

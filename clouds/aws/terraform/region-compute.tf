@@ -53,7 +53,8 @@ resource "aws_launch_template" "dataserv" {
     name = aws_iam_instance_profile.dataserv.name
   }
 
-  vpc_security_group_ids = var.gcserv_colocated ? [aws_security_group.dataserv.id, aws_security_group.gcserv.id] : [aws_security_group.dataserv.id]
+  # gcserv runs on every data node, so both groups apply.
+  vpc_security_group_ids = [aws_security_group.dataserv.id, aws_security_group.gcserv.id]
 
   metadata_options {
     http_tokens                 = "required"
@@ -86,9 +87,9 @@ resource "aws_launch_template" "dataserv" {
     region_cluster_id    = var.region_cluster_id
     srpc_addr            = local.appserv_srpc_addr
     arena_size           = var.arena_size
-    mos_version          = var.mos_version
+    mos_version          = local.data_mos_version
     mos_installer_sha256 = var.mos_installer_sha256
-    gcserv_colocated     = var.gcserv_colocated
+    mode                 = var.mode
 
     dataserv_db_max_open_conns = var.dataserv_db_max_open_conns
     gcserv_db_max_open_conns   = var.gcserv_db_max_open_conns
@@ -126,6 +127,7 @@ resource "aws_autoscaling_group" "dataserv" {
   max_size            = var.dataserv_count
   vpc_zone_identifier = local.region_public_subnets[*].id
   health_check_type   = "EC2"
+  enabled_metrics     = ["GroupInServiceInstances"]
 
   launch_template {
     id      = aws_launch_template.dataserv.id
@@ -135,11 +137,14 @@ resource "aws_autoscaling_group" "dataserv" {
   # SSM param must exist before instances launch and fetch the secret_id.
   depends_on = [aws_ssm_parameter.region_secret_id]
 
-  # `make upgrade` (bump mos_version -> apply) rolls the fleet, not just new instances.
+  # A launch template change rolls the fleet. The raft leader removes a dead
+  # voter only after about 3 minutes, so the warmup must be longer than that:
+  # a shorter one can take a second voter down first and lose the quorum.
   instance_refresh {
     strategy = "Rolling"
     preferences {
       min_healthy_percentage = 67
+      instance_warmup        = 360
     }
   }
 

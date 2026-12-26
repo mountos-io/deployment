@@ -46,8 +46,9 @@ resource "aws_instance" "appserv_direct" {
     region               = var.region
     name_root            = local.name_root
     resource_prefix      = var.resource_prefix
-    mos_version          = var.mos_version
+    mos_version          = local.hub_mos_version
     mos_installer_sha256 = var.mos_installer_sha256
+    mode                 = var.mode
     hub_domain           = var.hub_domain
 
     appserv_db_max_open_conns = var.appserv_db_max_open_conns

@@ -1,3 +1,8 @@
+locals {
+  # The name that bootstrap/azure-hub-cert.sh writes.
+  hub_tls_secret = "${local.name_root}-hub-tls"
+}
+
 # ---------- appserv: reads the hub Key Vault only, per-secret grants ----------
 resource "azurerm_user_assigned_identity" "appserv" {
   name                = "${local.name_root}-appserv"
@@ -20,6 +25,14 @@ resource "azurerm_role_assignment" "appserv_ca_reader" {
 resource "azurerm_role_assignment" "appserv_secret_id_reader" {
   count                = local.hub_hashicorp ? 1 : 0
   scope                = "${azurerm_key_vault.hub.id}/secrets/${local.name_root}-appserv-vault-secret-id"
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_user_assigned_identity.appserv.principal_id
+}
+
+# Server certificate and key of the hub nodes (bootstrap/azure-hub-cert.sh), for
+# each vault_provider.
+resource "azurerm_role_assignment" "appserv_tls_reader" {
+  scope                = "${azurerm_key_vault.hub.id}/secrets/${local.hub_tls_secret}"
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.appserv.principal_id
 }

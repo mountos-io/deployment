@@ -289,7 +289,7 @@ resource "google_compute_firewall" "dataserv_srpc_from_appserv_cidr" {
   network       = local.region_network
   direction     = "INGRESS"
   target_tags   = ["mountos-dataserv"]
-  source_ranges = [var.vpc_cidr_public, var.vpc_cidr_private]
+  source_ranges = [var.vpc_cidr_private] # the hub nodes
   allow {
     protocol = "tcp"
     ports    = ["6466"]
@@ -298,7 +298,7 @@ resource "google_compute_firewall" "dataserv_srpc_from_appserv_cidr" {
 
 # ---------- gcserv ingress (region network) ----------
 # Applies to CO-LOCATED gcserv too: region-compute.tf tags the dataserv
-# instances "mountos-gcserv" as well when gcserv_colocated, so port 8081 below
+# instances "mountos-gcserv" as well, so port 8081 below
 # is the port the co-located unit must actually bind. That is why its systemd
 # unit pins RPC_PORT=8081 rather than letting it derive from the overridden
 # PORT — a derived port would land outside this rule.
@@ -321,7 +321,7 @@ resource "google_compute_firewall" "gcserv_srpc_from_appserv_cidr" {
   network       = local.region_network
   direction     = "INGRESS"
   target_tags   = ["mountos-gcserv"]
-  source_ranges = [var.vpc_cidr_public, var.vpc_cidr_private]
+  source_ranges = [var.vpc_cidr_private] # the hub nodes
   allow {
     protocol = "tcp"
     ports    = ["8081"]
@@ -339,6 +339,29 @@ resource "google_compute_firewall" "blockserv_client" {
     protocol = "tcp"
     ports    = ["9100"]
   }
+  allow {
+    protocol = "udp"
+    ports    = ["9102"] # UDP/FEC transport
+  }
+}
+
+# gcserv runs on the data nodes and calls the block data ports for block reclaim
+# and vm_disk packing, also when client_cidr is narrow. The rule matches calls
+# to private addresses.
+resource "google_compute_firewall" "blockserv_data_from_dataserv" {
+  name        = "${local.name_root}-blockserv-data-from-dataserv"
+  network     = local.region_network
+  direction   = "INGRESS"
+  target_tags = ["mountos-blockserv"]
+  source_tags = ["mountos-dataserv"]
+  allow {
+    protocol = "tcp"
+    ports    = ["9100"]
+  }
+  allow {
+    protocol = "udp"
+    ports    = ["9102"]
+  }
 }
 
 resource "google_compute_firewall" "blockserv_peer_self" {
@@ -350,6 +373,10 @@ resource "google_compute_firewall" "blockserv_peer_self" {
   allow {
     protocol = "tcp"
     ports    = ["9101"]
+  }
+  allow {
+    protocol = "udp"
+    ports    = ["9103"]
   }
 }
 
@@ -372,7 +399,7 @@ resource "google_compute_firewall" "blockserv_srpc_from_appserv_cidr" {
   network       = local.region_network
   direction     = "INGRESS"
   target_tags   = ["mountos-blockserv"]
-  source_ranges = [var.vpc_cidr_public, var.vpc_cidr_private]
+  source_ranges = [var.vpc_cidr_private] # the hub nodes
   allow {
     protocol = "tcp"
     ports    = ["${local.srpc_range_from}-${local.srpc_range_to}"]

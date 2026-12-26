@@ -71,6 +71,11 @@ variable "block_delete_mode" {
 }
 
 locals {
+  block_own_role      = var.block_vault_role_id != ""
+  block_vault_role_id = local.block_own_role ? var.block_vault_role_id : var.region_vault_role_id
+  # SSM SecureString that holds the AppRole secret_id of the block nodes.
+  block_secret_id_param = "/${local.name_root}/${local.block_own_role ? "block" : "region"}/vault-secret-id"
+
   # for_each keyed by the unique block volume UUID per member.
   block_members_map = var.block_enable ? { for m in var.block_members : m.block_volume_id => m } : {}
 }

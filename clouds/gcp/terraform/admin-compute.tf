@@ -71,10 +71,12 @@ locals {
   admin_client_secret_resource = "projects/${data.google_project.current.number}/secrets/${local.admin_client_secret_name}"
 
   admin_client_startup = var.admin_client_enabled ? templatefile("${path.module}/cloud-init.admin.sh.tftpl", {
-    project_id   = var.project_id
-    secret_name  = local.admin_client_secret_name
-    admin_domain = var.admin_domain
-    hub_domain   = var.hub_domain
+    project_id          = var.project_id
+    mode                = var.mode
+    admin_client_commit = var.admin_client_commit
+    secret_name         = local.admin_client_secret_name
+    admin_domain        = var.admin_domain
+    hub_domain          = var.hub_domain
   }) : ""
 }
 

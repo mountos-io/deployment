@@ -5,7 +5,8 @@
 resource "google_compute_instance_template" "dataserv" {
   name_prefix  = "${local.name_root}-dataserv-"
   machine_type = var.dataserv_machine_type
-  tags         = var.gcserv_colocated ? ["mountos-dataserv", "mountos-gcserv"] : ["mountos-dataserv"]
+  # gcserv runs on every data node.
+  tags = ["mountos-dataserv", "mountos-gcserv"]
 
   disk {
     source_image = local.machine_image
@@ -53,12 +54,12 @@ resource "google_compute_instance_template" "dataserv" {
       region_cluster_id          = var.region_cluster_id
       srpc_addr                  = "${google_compute_forwarding_rule.appserv_srpc.ip_address}:9443"
       arena_size                 = var.arena_size
-      mos_version                = var.mos_version
+      mos_version                = local.data_mos_version
+      mode                       = var.mode
       mos_installer_sha256       = var.mos_installer_sha256
       resource_prefix            = var.resource_prefix
       dataserv_db_max_open_conns = var.dataserv_db_max_open_conns
       gcserv_db_max_open_conns   = var.gcserv_db_max_open_conns
-      gcserv_colocated           = var.gcserv_colocated
     })
     block-project-ssh-keys   = "true"
     enable-oslogin           = "TRUE"
@@ -111,13 +112,17 @@ resource "google_compute_region_instance_group_manager" "dataserv" {
     initial_delay_sec = 300
   }
 
-  # `make upgrade` (bump mos_version -> apply) rolls the fleet. min_healthy
-  # via max_unavailable_fixed=0 keeps quorum during refresh (mirrors AWS's 67%).
+  # The group does not roll by itself: a new template waits until the operator
+  # replaces the instances one at a time (`gcloud compute instance-groups
+  # managed update-instances`, then about 6 minutes before the next one). The
+  # raft leader removes a dead voter only after about 3 minutes, and an open
+  # port does not show that a new node has joined, so an automatic roll can
+  # lose the quorum.
   update_policy {
-    type                  = "PROACTIVE"
+    type                  = "OPPORTUNISTIC"
     minimal_action        = "REPLACE"
-    max_surge_fixed       = 1
-    max_unavailable_fixed = 0
+    max_surge_fixed       = 0
+    max_unavailable_fixed = length(local.zones)
   }
 
   # IAM member bindings are eventually consistent; submit the grants before the

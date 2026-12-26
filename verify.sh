@@ -5,8 +5,10 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cloud_arg="${CLOUD:-}"
 # shellcheck disable=SC1091
 { set -a; source "$here/answers.env"; set +a; } || { echo "run 'make interview' first"; exit 1; }
+CLOUD="${cloud_arg:-${CLOUD:-aws}}"
 secrets="$here/secrets.local.json"
 HUB_URL="${HUB_URL:-https://$HUB_DOMAIN}"
 
@@ -16,9 +18,9 @@ no() { echo "  ✗ $*"; fail=$((fail+1)); }
 
 echo "init-hub verify ($HUB_URL)"
 
-# appserv HTTP up + auth enforced
+# mountos.hub HTTP up + auth enforced
 code="$(curl -s -o /dev/null -w '%{http_code}' "$HUB_URL/api/v1/accounts/list" || true)"
-[[ "$code" == "401" ]] && ok "appserv HTTP up, auth enforced (unauth=401)" || no "unauth code=$code (expected 401)"
+[[ "$code" == "401" ]] && ok "mountos.hub HTTP up, auth enforced (unauth=401)" || no "unauth code=$code (expected 401)"
 
 # admin-JWT smoke (proves the signed-JWT auth path end to end)
 if [[ -f "$secrets" ]]; then
@@ -31,6 +33,25 @@ if [[ -f "$secrets" ]]; then
   [[ "$smoke" == OK* ]] && ok "admin-JWT smoke: $smoke" || no "admin-JWT smoke: $smoke"
 else
   echo "  - admin-JWT smoke skipped (no secrets.local.json on this host)"
+fi
+
+# Azure: the hub server certificate and its CA must not expire within 30 days. The
+# gateway hides the certificate, so it is read from the hub Key Vault. Only one
+# certificate field leaves the pipe.
+if [[ "$CLOUD" == "azure" ]]; then
+  tls_secret="mountos${RESOURCE_PREFIX:+-$RESOURCE_PREFIX}-hub-tls"
+  vault="${VAULT_AZURE_URL:-}"
+  for field in cert ca; do
+    pem="$(az keyvault secret show --id "${vault%/}/secrets/$tls_secret" --query value -o tsv 2>/dev/null |
+      jq -r ".$field // empty" 2>/dev/null)"
+    if [[ -z "$pem" ]]; then
+      no "hub $field: cannot read $tls_secret (set VAULT_AZURE_URL, check az login)"
+    elif openssl x509 -noout -checkend $((30 * 86400)) <<<"$pem" >/dev/null; then
+      ok "hub $field: $(openssl x509 -noout -enddate <<<"$pem")"
+    else
+      no "hub $field expires within 30 days: $(openssl x509 -noout -enddate <<<"$pem") (README, Hub server certificate)"
+    fi
+  done
 fi
 
 # byo (hashicorp) Vault health (optional; only when VAULT_ADDR is exported).

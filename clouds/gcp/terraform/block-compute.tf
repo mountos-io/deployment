@@ -22,30 +22,30 @@ resource "google_compute_disk" "blockserv_cache" {
 # Rendered once here so its digest can drive replacement below. GCP metadata
 # updates in place and nothing reboots the instance, so without an explicit
 # trigger a mos_version bump would change the stored script and leave every
-# blockserv member running the old binary indefinitely. The MIG-backed fleets
-# roll on their own; a bare google_compute_instance does not.
+# blockserv member running the old binary indefinitely.
 #
 # That trigger replaces every changed member in the SAME apply, which takes the
-# active-active mesh down together. Use `make block-roll` rather than a bare
+# copyset down together. Use `make block-roll` rather than a bare
 # apply once the mesh is serving: it walks the members one at a time.
 locals {
   blockserv_startup = {
     for k, v in local.block_members_map : k => templatefile("${path.module}/block-cloud-init.blockserv.sh.tftpl", {
-      vault_provider          = var.region_vault_provider
-      vault_addr              = var.region_vault_addr
-      vault_role_id           = var.region_vault_role_id
-      vault_ca_source         = local.region_vault_ca_source
-      project_id              = var.project_id
-      region_vault_ca_secret  = local.region_vault_ca_secret_name
-      region_secret_id_secret = local.region_vault_secret_id_name
-      region_cluster_id       = var.region_cluster_id
-      srpc_addr               = "${google_compute_forwarding_rule.appserv_srpc.ip_address}:9443"
-      advertise_addr          = google_compute_address.blockserv[k].address
-      block_volume_id         = v.block_volume_id
-      delete_mode             = var.block_delete_mode
-      mos_version             = var.mos_version
-      mos_installer_sha256    = var.mos_installer_sha256
-      resource_prefix         = var.resource_prefix
+      vault_provider         = var.region_vault_provider
+      vault_addr             = var.region_vault_addr
+      vault_role_id          = local.block_vault_role_id
+      vault_ca_source        = local.region_vault_ca_source
+      project_id             = var.project_id
+      region_vault_ca_secret = local.region_vault_ca_secret_name
+      block_secret_id_secret = local.block_secret_id_name
+      mode                   = var.mode
+      region_cluster_id      = var.region_cluster_id
+      srpc_addr              = "${google_compute_forwarding_rule.appserv_srpc.ip_address}:9443"
+      advertise_addr         = google_compute_address.blockserv[k].address
+      block_volume_id        = v.block_volume_id
+      delete_mode            = var.block_delete_mode
+      mos_version            = local.block_mos_version
+      mos_installer_sha256   = var.mos_installer_sha256
+      resource_prefix        = var.resource_prefix
     })
   }
 }
@@ -66,7 +66,7 @@ resource "google_compute_instance" "blockserv" {
 
   boot_disk {
     initialize_params {
-      image = local.machine_image
+      image = local.block_image
       size  = 30
     }
   }
@@ -104,10 +104,21 @@ resource "google_compute_instance" "blockserv" {
 
   lifecycle {
     replace_triggered_by = [terraform_data.blockserv_boot[each.key]]
+
+    precondition {
+      condition     = local.block_image != ""
+      error_message = "Set block_machine_image or machine_image when block_enable = true. For an existing mesh, use the image that the members run now."
+    }
+    precondition {
+      condition     = local.region_hashicorp || (var.block_vault_role_id == "" && var.block_vault_secret_id == "")
+      error_message = "block_vault_role_id and block_vault_secret_id are only for region_vault_provider = hashicorp."
+    }
   }
 
   depends_on = [
     google_secret_manager_secret_version.region_vault_secret_id,
+    google_secret_manager_secret_version.block_vault_secret_id,
+    google_secret_manager_secret_iam_member.block_secret_id_reader,
     google_secret_manager_secret_iam_member.region_secret_id_reader,
     google_secret_manager_secret_iam_member.region_vault_ca_reader,
     google_secret_manager_secret_iam_member.worker_own_reader,

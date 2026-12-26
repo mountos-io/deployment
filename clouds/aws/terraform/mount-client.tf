@@ -204,8 +204,10 @@ resource "aws_instance" "mount_client" {
 
   # gzip keeps the script under the 16 KiB user_data limit; cloud-init unpacks it.
   user_data_base64 = base64gzip(templatefile("${path.module}/cloud-init.mount-client.sh.tftpl", {
-    mos_version          = var.mos_version
+    mos_version          = local.client_mos_version
+    pfkit_version        = var.pfkit_version
     mos_installer_sha256 = var.mos_installer_sha256
+    mode                 = var.mode
     pfkit_enabled        = var.mount_client_pfkit
     uring_enabled        = var.mount_client_uring
     local_disk_enabled   = var.mount_client_local_disk_gb > 0

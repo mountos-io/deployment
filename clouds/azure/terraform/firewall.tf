@@ -325,5 +325,147 @@ resource "azurerm_network_security_rule" "blockserv_srpc_from_appserv_cidr" {
   destination_application_security_group_ids = [azurerm_application_security_group.blockserv.id]
 }
 
+# gcserv runs on the data nodes and calls the block data ports for block reclaim
+# and vm_disk packing, also when client_cidr is narrow. The rules match calls to
+# private addresses.
+resource "azurerm_network_security_rule" "blockserv_data_from_dataserv" {
+  name                                       = "blockserv-data-from-dataserv"
+  resource_group_name                        = azurerm_resource_group.main.name
+  network_security_group_name                = azurerm_network_security_group.region.name
+  priority                                   = 116
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Tcp"
+  source_port_range                          = "*"
+  destination_port_range                     = "9100"
+  source_application_security_group_ids      = [azurerm_application_security_group.dataserv.id]
+  destination_application_security_group_ids = [azurerm_application_security_group.blockserv.id]
+}
+
+resource "azurerm_network_security_rule" "blockserv_data_from_dataserv_udp" {
+  name                                       = "blockserv-data-from-dataserv-udp"
+  resource_group_name                        = azurerm_resource_group.main.name
+  network_security_group_name                = azurerm_network_security_group.region.name
+  priority                                   = 117
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Udp"
+  source_port_range                          = "*"
+  destination_port_range                     = "9102"
+  source_application_security_group_ids      = [azurerm_application_security_group.dataserv.id]
+  destination_application_security_group_ids = [azurerm_application_security_group.blockserv.id]
+}
+
+resource "azurerm_network_security_rule" "blockserv_client_udp" {
+  name                                       = "blockserv-client-udp"
+  resource_group_name                        = azurerm_resource_group.main.name
+  network_security_group_name                = azurerm_network_security_group.region.name
+  priority                                   = 118
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Udp"
+  source_port_range                          = "*"
+  destination_port_range                     = "9102"
+  source_address_prefix                      = var.client_cidr
+  destination_application_security_group_ids = [azurerm_application_security_group.blockserv.id]
+}
+
+resource "azurerm_network_security_rule" "blockserv_peer_self_udp" {
+  name                                       = "blockserv-peer-self-udp"
+  resource_group_name                        = azurerm_resource_group.main.name
+  network_security_group_name                = azurerm_network_security_group.region.name
+  priority                                   = 119
+  direction                                  = "Inbound"
+  access                                     = "Allow"
+  protocol                                   = "Udp"
+  source_port_range                          = "*"
+  destination_port_range                     = "9103"
+  source_application_security_group_ids      = [azurerm_application_security_group.blockserv.id]
+  destination_application_security_group_ids = [azurerm_application_security_group.blockserv.id]
+}
+
+# The default AllowVnetInBound rule lets every subnet reach every port. These
+# rules close that: only the Allow rules above pass traffic inside the VNet and
+# from peered networks. The AzureLoadBalancer allow keeps health probes, whose
+# source address is also part of the VirtualNetwork tag.
+locals {
+  tier_nsgs = {
+    hub    = azurerm_network_security_group.hub.name
+    region = azurerm_network_security_group.region.name
+  }
+}
+
+resource "azurerm_network_security_rule" "allow_azure_lb" {
+  for_each                    = local.tier_nsgs
+  name                        = "allow-azure-lb"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = each.value
+  priority                    = 3990
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "*"
+  source_port_range           = "*"
+  destination_port_range      = "*"
+  source_address_prefix       = "AzureLoadBalancer"
+  destination_address_prefix  = "*"
+}
+
+resource "azurerm_network_security_rule" "ssh_from_bastion" {
+  for_each                    = { for k, v in local.tier_nsgs : k => v if var.bastion_subnet_cidr != "" }
+  name                        = "ssh-from-bastion"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = each.value
+  priority                    = 200
+  direction                   = "Inbound"
+  access                      = "Allow"
+  protocol                    = "Tcp"
+  source_port_range           = "*"
+  destination_port_range      = "22"
+  source_address_prefix       = var.bastion_subnet_cidr
+  destination_address_prefix  = "*"
+}
+
+resource "azurerm_network_security_rule" "deny_vnet" {
+  for_each                    = local.tier_nsgs
+  name                        = "deny-vnet-inbound"
+  resource_group_name         = azurerm_resource_group.main.name
+  network_security_group_name = each.value
+  priority                    = 4000
+  direction                   = "Inbound"
+  access                      = "Deny"
+  protocol                    = "*"
+  source_port_range           = "*"
+  destination_port_range      = "*"
+  source_address_prefix       = "VirtualNetwork"
+  destination_address_prefix  = "*"
+
+  # The allow rules must exist first, else a running deployment loses traffic
+  # during the apply.
+  depends_on = [
+    azurerm_network_security_rule.allow_azure_lb,
+    azurerm_network_security_rule.ssh_from_bastion,
+    azurerm_network_security_rule.appserv_https_from_gateway,
+    azurerm_network_security_rule.appserv_srpc_from_dataserv,
+    azurerm_network_security_rule.appserv_srpc_from_gcserv,
+    azurerm_network_security_rule.appserv_srpc_from_blockserv,
+    azurerm_network_security_rule.appserv_srpc_from_region_cidr,
+    azurerm_network_security_rule.dataserv_client,
+    azurerm_network_security_rule.dataserv_raft_self,
+    azurerm_network_security_rule.dataserv_rpc_self,
+    azurerm_network_security_rule.dataserv_srpc_from_appserv,
+    azurerm_network_security_rule.dataserv_srpc_from_appserv_cidr,
+    azurerm_network_security_rule.gcserv_srpc_from_appserv,
+    azurerm_network_security_rule.gcserv_srpc_from_appserv_cidr,
+    azurerm_network_security_rule.blockserv_client,
+    azurerm_network_security_rule.blockserv_client_udp,
+    azurerm_network_security_rule.blockserv_peer_self,
+    azurerm_network_security_rule.blockserv_peer_self_udp,
+    azurerm_network_security_rule.blockserv_data_from_dataserv,
+    azurerm_network_security_rule.blockserv_data_from_dataserv_udp,
+    azurerm_network_security_rule.blockserv_srpc_from_appserv,
+    azurerm_network_security_rule.blockserv_srpc_from_appserv_cidr,
+  ]
+}
+
 # NSGs are resource-group-scoped, not VNet-bound — the single azurerm_network_security_group.region
 # above is reused for the region tier regardless of region_vpc_mode, wired per-NIC (see above note).

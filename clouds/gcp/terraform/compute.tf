@@ -31,14 +31,17 @@ resource "google_compute_instance_template" "appserv" {
 
   metadata = {
     startup-script = templatefile("${path.module}/cloud-init.appserv.sh.tftpl", {
-      vault_provider            = var.vault_provider
-      vault_addr                = var.vault_addr
-      vault_role_id             = var.vault_role_id
-      vault_ca_source           = local.hub_vault_ca_source
-      project_id                = var.project_id
-      hub_vault_ca_secret       = local.hub_vault_ca_secret_name
-      appserv_secret_id_secret  = local.appserv_secret_id_name
-      mos_version               = var.mos_version
+      vault_provider           = var.vault_provider
+      vault_addr               = var.vault_addr
+      vault_role_id            = var.vault_role_id
+      vault_ca_source          = local.hub_vault_ca_source
+      project_id               = var.project_id
+      hub_vault_ca_secret      = local.hub_vault_ca_secret_name
+      appserv_secret_id_secret = local.appserv_secret_id_name
+      mos_version              = local.hub_mos_version
+      mode                     = var.mode
+      # The load balancer front ends and its own address are the proxy hops.
+      trusted_proxy_cidrs       = join(",", concat(local.google_lb_ranges, ["${google_compute_global_address.appserv.address}/32"]))
       mos_installer_sha256      = var.mos_installer_sha256
       resource_prefix           = var.resource_prefix
       appserv_db_max_open_conns = var.appserv_db_max_open_conns
@@ -62,11 +65,26 @@ resource "google_compute_instance_template" "appserv" {
   }
 }
 
+# Load balancer check. /ready answers 200 only when the hub can serve, database
+# included.
 resource "google_compute_health_check" "appserv" {
   name = "${local.name_root}-appserv"
   https_health_check {
     port         = 8443
-    request_path = "/api/v1/me"
+    request_path = "/ready"
+  }
+  healthy_threshold   = 2
+  unhealthy_threshold = 3
+  check_interval_sec  = 10
+  timeout_sec         = 5
+}
+
+# Auto healing check. It does not depend on the database: a new instance does
+# not repair a database.
+resource "google_compute_health_check" "appserv_liveness" {
+  name = "${local.name_root}-appserv-liveness"
+  tcp_health_check {
+    port = 8443
   }
   healthy_threshold   = 2
   unhealthy_threshold = 3
@@ -97,15 +115,17 @@ resource "google_compute_region_instance_group_manager" "appserv" {
   }
 
   auto_healing_policies {
-    health_check      = google_compute_health_check.appserv.id
-    initial_delay_sec = 300
+    health_check = google_compute_health_check.appserv_liveness.id
+    # The hub does not listen before the secret store is seeded.
+    initial_delay_sec = 900
   }
 
-  # `make upgrade` (bump mos_version -> apply) rolls the fleet, not just new instances.
+  # A template change rolls the fleet, not only new instances. A regional group
+  # accepts 0 or a number that is at least its zone count.
   update_policy {
     type                  = "PROACTIVE"
     minimal_action        = "REPLACE"
-    max_surge_fixed       = 1
+    max_surge_fixed       = length(local.zones)
     max_unavailable_fixed = 0
   }
 

@@ -1,6 +1,6 @@
 # Region DB (mountos_data) on Cloud SQL. Provisioned only when region_db_mode = provision-sql.
-# Separate from the hub admin DB per mountOS topology. See rds.tf for the
-# manage_master_user_password PARITY GAP note — same caveat applies here.
+# Separate from the hub admin DB per mountOS topology. See rds.tf for where the
+# password is kept, which also applies here.
 
 resource "random_password" "region_db" {
   count            = local.region_provision_sql ? 1 : 0
@@ -52,6 +52,7 @@ resource "google_sql_database_instance" "region" {
 
   settings {
     tier              = var.region_db_tier
+    edition           = var.region_db_edition
     availability_type = var.mode == "production" ? "REGIONAL" : "ZONAL"
     disk_size         = var.region_db_disk_gb
     disk_autoresize   = true

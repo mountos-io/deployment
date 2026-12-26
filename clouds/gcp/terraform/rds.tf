@@ -1,12 +1,8 @@
 # Admin DB (mountos_admin) on Cloud SQL. Provisioned only when admin_db_mode = provision-sql.
 #
-# PARITY GAP vs AWS: RDS has manage_master_user_password (AWS-managed, rotated,
-# NEVER a Terraform value). Cloud SQL has no equivalent — there is no "let GCP
-# generate and own the password" flag. The closest approximation is generating
-# it with the random_password resource and storing it in Secret Manager, but
-# unlike AWS this DOES make the password a Terraform value (present in tfstate,
-# protected only by state encryption/access control). This is a real,
-# documented gap, not silently claimed as equivalent.
+# The password is a Terraform value: random_password keeps it in tfstate, so
+# only state encryption and access control protect it. It is also stored in
+# Secret Manager. It changes only when Terraform replaces the random_password.
 resource "random_password" "admin_db" {
   count            = local.provision_sql ? 1 : 0
   length           = 32
@@ -38,6 +34,7 @@ resource "google_sql_database_instance" "admin" {
 
   settings {
     tier              = var.db_tier
+    edition           = var.db_edition
     availability_type = var.mode == "production" ? "REGIONAL" : "ZONAL"
     disk_size         = var.db_disk_gb
     disk_autoresize   = true

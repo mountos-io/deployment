@@ -33,7 +33,7 @@ data "aws_iam_policy_document" "blockserv_secret_id" {
   statement {
     actions = ["ssm:GetParameter"]
     resources = [
-      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/${local.name_root}/region/vault-secret-id",
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.block_secret_id_param}",
       "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter/${local.name_root}/region/vault-ca",
     ]
   }
@@ -73,6 +73,10 @@ resource "aws_volume_attachment" "blockserv_cache" {
   device_name = "/dev/sdf"
   volume_id   = aws_ebs_volume.blockserv_cache[each.key].id
   instance_id = aws_instance.blockserv[each.key].id
+
+  # The cache file system is mounted, so a detach from a running instance
+  # cannot complete. A replacement stops the old instance first.
+  stop_instance_before_detaching = true
 }
 
 # Stable public IP per member (see file header for why this is the default), for
@@ -94,7 +98,7 @@ resource "aws_eip_association" "blockserv" {
 
 resource "aws_instance" "blockserv" {
   for_each               = local.block_members_map
-  ami                    = local.ami
+  ami                    = local.block_ami != "" ? local.block_ami : local.ami
   instance_type          = var.block_instance_type
   subnet_id              = local.region_public_subnets[each.value.az_index % length(local.region_public_subnets)].id
   iam_instance_profile   = aws_iam_instance_profile.blockserv[0].name
@@ -118,13 +122,14 @@ resource "aws_instance" "blockserv" {
   user_data = base64encode(templatefile("${path.module}/block-cloud-init.blockserv.sh.tftpl", {
     vault_provider    = var.region_vault_provider
     vault_addr        = var.region_vault_addr
-    vault_role_id     = var.region_vault_role_id
+    vault_role_id     = local.block_vault_role_id
     vault_ca_source   = local.region_vault_ca_source
     region            = var.region
     name_root         = local.name_root
     resource_prefix   = var.resource_prefix
     region_cluster_id = var.region_cluster_id
     srpc_addr         = local.appserv_srpc_addr
+    mode              = var.mode
     use_eip           = each.value.use_eip
     # EIP members: the known allocated address, to wait for IMDS to agree with it
     # (see the template's own comment for why). Ephemeral members: nothing to wait
@@ -132,24 +137,30 @@ resource "aws_instance" "blockserv" {
     advertise_addr       = each.value.use_eip ? aws_eip.blockserv[each.key].public_ip : ""
     block_volume_id      = each.value.block_volume_id
     delete_mode          = var.block_delete_mode
-    mos_version          = var.mos_version
+    mos_version          = local.block_mos_version
     mos_installer_sha256 = var.mos_installer_sha256
+
+    block_secret_id_param = local.region_hashicorp ? local.block_secret_id_param : ""
   }))
 
+  # A boot script runs only at first boot, so a change to it takes effect only
+  # through a new instance. A plain apply replaces every changed member in one
+  # run: use `make block-roll` while the mesh serves.
+  user_data_replace_on_change = true
+
   # SSM param must exist before instances launch and fetch the secret_id.
-  depends_on = [aws_ssm_parameter.region_secret_id]
+  depends_on = [aws_ssm_parameter.region_secret_id, aws_ssm_parameter.block_secret_id]
 
   tags = { Name = "${local.name_root}-blockserv-${each.key}" }
 
   lifecycle {
-    # user_data only runs once, at first boot; AWS never re-executes it on a
-    # running instance from a Terraform update. So an unrelated template edit
-    # (e.g. this file's own use_eip conditional) would otherwise show a no-op
-    # diff on every ALREADY-RUNNING member every time the shared template
-    # changes at all, even members whose own rendered content didn't actually
-    # change in any way that matters. Ignore it here; a deliberate content
-    # change that must actually take effect needs a real instance replacement
-    # anyway (taint, or a change to a force-replace attribute like ami).
-    ignore_changes = [user_data]
+    precondition {
+      condition     = local.block_ami != ""
+      error_message = "Set block_ami_id or ami_id when block_enable = true. For an existing mesh, use the AMI that the members run now."
+    }
+    precondition {
+      condition     = local.region_hashicorp || (var.block_vault_role_id == "" && var.block_vault_secret_id == "")
+      error_message = "block_vault_role_id and block_vault_secret_id are only for region_vault_provider = hashicorp."
+    }
   }
 }

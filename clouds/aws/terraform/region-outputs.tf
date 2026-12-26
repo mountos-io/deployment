@@ -9,7 +9,7 @@ output "region_db_host" {
 }
 
 output "region_db_secret_arn" {
-  value = local.region_provision_rds ? aws_db_instance.region[0].master_user_secret[0].secret_arn : null
+  value = local.region_provision_rds ? aws_secretsmanager_secret.region_db_password[0].arn : null
 }
 
 output "dataserv_asg" {

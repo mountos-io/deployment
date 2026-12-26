@@ -1,7 +1,7 @@
 # Region DB (mountos_data) on Postgres Flexible Server. Provisioned only when
 # region_db_mode = provision-pg. Separate from the hub admin DB per mountOS
-# topology. See rds.tf for the manage_master_user_password PARITY GAP note —
-# same caveat applies here.
+# topology. See rds.tf for where the password is
+# kept, which also applies here.
 
 resource "random_password" "region_db" {
   count            = local.region_provision_pg ? 1 : 0
@@ -28,7 +28,11 @@ resource "azurerm_subnet" "region_db" {
   name                 = "${local.name_root}-region-db"
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = local.region_dedicated_vnet ? azurerm_virtual_network.region[0].name : azurerm_virtual_network.main.name
-  address_prefixes     = [local.region_dedicated_vnet ? "10.1.20.0/24" : "10.0.21.0/24"]
+  address_prefixes = [
+    local.region_dedicated_vnet
+    ? cidrsubnet(var.region_vnet_cidr, 24 - tonumber(split("/", var.region_vnet_cidr)[1]), 20)
+    : cidrsubnet(var.vnet_cidr, 24 - tonumber(split("/", var.vnet_cidr)[1]), 21)
+  ]
 
   delegation {
     name = "postgres"

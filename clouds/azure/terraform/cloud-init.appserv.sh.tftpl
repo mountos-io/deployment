@@ -13,9 +13,36 @@ PRIV_IP="$(meta 'instance?api-version=2021-02-01' | jq -r '.network.interface[0]
 
 install -d -m 0755 /etc/mountos
 
-# Self-signed cert so the App Gateway re-encrypts to appserv (HTTPS-only when TLS_* + HTTPS_PORT set).
-openssl req -x509 -newkey rsa:2048 -nodes -keyout /etc/mountos/appserv-key.pem -out /etc/mountos/appserv-cert.pem -days 3650 -subj "/CN=appserv" -addext "subjectAltName=IP:$PRIV_IP"
-chmod 0600 /etc/mountos/appserv-key.pem
+# Server certificate of this node, which the Application Gateway checks against the
+# private CA. The secret is in the hub Key Vault (bootstrap/azure-hub-cert.sh).
+cat >/usr/local/bin/mos-fetch-hub-tls.sh <<'EOF'
+#!/bin/bash
+# ExecStartPre: get the server certificate and key, so a restart takes a renewed
+# certificate. When the read fails, the present files stay. Without files the start
+# fails and systemd retries.
+set -euo pipefail
+umask 077
+VAULT_URI="$1"; SECRET="$2"; CLIENT_ID="$3"
+cert=/etc/mountos/appserv-cert.pem
+key=/etc/mountos/appserv-key.pem
+meta() { curl -fsSL -H "Metadata: true" "http://169.254.169.254/metadata/$1"; }
+fetch() {
+  local token json pub
+  token="$(meta "identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net&client_id=$CLIENT_ID" | jq -er .access_token)" || return 1
+  json="$(curl -fsSL -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") \
+    "$${VAULT_URI}secrets/$SECRET?api-version=7.4" | jq -er .value)" || return 1
+  jq -er .cert <<<"$json" >"$cert.new" || return 1
+  jq -er .key <<<"$json" >"$key.new" || return 1
+  pub="$(openssl x509 -in "$cert.new" -noout -pubkey)" || return 1
+  [ "$pub" = "$(openssl pkey -in "$key.new" -pubout)" ] || return 1
+  mv "$key.new" "$key" && mv "$cert.new" "$cert"
+}
+if ! fetch; then
+  [ -s "$cert" ] && [ -s "$key" ] || { echo "waiting for the certificate secret $SECRET (run make hub-cert)" >&2; exit 1; }
+  echo "WARN: cannot read $SECRET; the present certificate stays" >&2
+fi
+EOF
+chmod 0755 /usr/local/bin/mos-fetch-hub-tls.sh
 
 %{ if vault_provider == "hashicorp" ~}
 # byo Vault config (CA + AppRole secret_id) is fetched by systemd ExecStartPre so
@@ -33,14 +60,14 @@ meta() { curl -fsSL -H "Metadata: true" "http://169.254.169.254/metadata/$1"; }
 TOKEN="$(meta "identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net&client_id=$CLIENT_ID" | jq -r .access_token)"
 if [ "$CA_SECRET" != "-" ]; then
   CA_FILE=/etc/mountos/vault-ca.pem
-  curl -fsSL -H "Authorization: Bearer $TOKEN" \
+  curl -fsSL -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") \
     "$${VAULT_URI}secrets/$CA_SECRET?api-version=7.4" \
     2>/dev/null | jq -r '.value // empty' > "$CA_FILE" 2>/dev/null || true
   if [ ! -s "$CA_FILE" ] || ! openssl x509 -in "$CA_FILE" -noout 2>/dev/null; then
     echo "waiting for Vault CA secret $CA_SECRET" >&2; exit 1
   fi
 fi
-SID="$(curl -fsSL -H "Authorization: Bearer $TOKEN" \
+SID="$(curl -fsSL -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") \
   "$${VAULT_URI}secrets/$SECRET_ID_SECRET?api-version=7.4" \
   2>/dev/null | jq -r '.value // empty' 2>/dev/null || true)"
 if [ -z "$SID" ]; then
@@ -72,34 +99,109 @@ AZURE_CLIENT_ID=${identity_client_id}
 # unprefixed paths that do not exist. Harmless while the prefix is empty,
 # which is what delays the failure until a prefix is first set.
 VAULT_RESOURCE_PREFIX=${resource_prefix}
+# The service probes only this cloud for its addresses.
+CLOUD_PROVIDER=azure
 PORT=8080
 HTTPS_PORT=8443
 TLS_CERT_FILE=/etc/mountos/appserv-cert.pem
 TLS_KEY_FILE=/etc/mountos/appserv-key.pem
 ADVERTISE_ADDR=$PRIV_IP
+%{ if trusted_proxy_cidrs != "" ~}
+# Load balancer ranges whose X-Forwarded-For header gives the client address.
+TRUSTED_PROXY_CIDRS=${trusted_proxy_cidrs}
+%{ endif ~}
 %{ if appserv_db_max_open_conns != "" ~}
 DB_MAX_OPEN_CONNS=${appserv_db_max_open_conns}
 %{ endif ~}
 EOF
 chmod 0600 /etc/mountos/appserv.env
 
-# Install appserv (built-in free 5 TiB; no license required).
+# Install appserv (built-in free 10 TiB; no license required).
 curl -fsSL https://mountos.sh/install -o /tmp/mos-install.sh
-if [ -n "${mos_installer_sha256}" ]; then echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch"; exit 1; }; else echo "WARN: mos_installer_sha256 unset; installing without verification"; fi
+if [ -n "${mos_installer_sha256}" ]; then
+  echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch" >&2; exit 1; }
+elif [ "${mode}" = "production" ]; then
+  echo "mos_installer_sha256 is required in production mode; not installing" >&2
+  exit 1
+else
+  echo "WARN: mos_installer_sha256 unset; installing without verification" >&2
+fi
 %{ if mos_version != "" ~}
-bash /tmp/mos-install.sh --pkg mountos-appserv --version ${mos_version}
+bash /tmp/mos-install.sh --pkg mountos.hub --version ${mos_version}
 %{ else ~}
-bash /tmp/mos-install.sh --pkg mountos-appserv
+bash /tmp/mos-install.sh --pkg mountos.hub
 %{ endif ~}
 
 %{ if vault_provider == "hashicorp" ~}
 # Pre-create the secret env file so the unit's optional EnvironmentFile always exists.
-install -m 0600 /dev/null /etc/mountos/appserv.secret.env
+[ -e /etc/mountos/appserv.secret.env ] || install -m 0600 /dev/null /etc/mountos/appserv.secret.env
 %{ endif ~}
+
+# Memory safety for every server unit: the OS must not OOM-kill it, and a swap file absorbs
+# memory pressure (min(RAM, 8 GiB)). Never set MemoryMax on these units, it kills instead of
+# swapping. vm.* keys live in their own file, 90-mountos-net.conf belongs to the UDP host tuning.
+if [ ! -e /swapfile ]; then
+  SIZE_MIB=$(awk '/MemTotal/ {m=int($2/1024); print (m>8192)?8192:m}' /proc/meminfo)
+  fallocate -l "$SIZE_MIB"M /swapfile || dd if=/dev/zero of=/swapfile bs=1M count="$SIZE_MIB"
+  chmod 600 /swapfile
+  mkswap /swapfile >/dev/null
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw,pri=10,nofail 0 0' >>/etc/fstab
+fi
+cat >/etc/sysctl.d/91-mountos-mem.conf <<'EOF'
+vm.swappiness = 10
+vm.overcommit_memory = 0
+EOF
+sysctl --system >/dev/null || echo "WARN: sysctl --system reported errors; check /etc/sysctl.d/91-mountos-mem.conf" >&2
+
+# db install creates the schema on an empty database. This script never migrates: a
+# schema upgrade is an operator step (README, Upgrade).
+cat >/usr/local/bin/mos-db-install.sh <<'EOF'
+#!/bin/bash
+# ExecStartPre: an installed schema is success. Any other error stops the start.
+set -uo pipefail
+bin="$1"
+tries="$${MOS_DB_INSTALL_TRIES:-5}"
+delay="$${MOS_DB_INSTALL_DELAY:-10}"
+failed=0
+for i in $(seq 1 "$tries"); do
+  if out="$("$bin" db install 2>&1)"; then
+    echo "$out"
+    exit 0
+  fi
+  echo "$out"
+  if grep -q "already installed; use 'db migrate'" <<<"$out"; then
+    echo "database schema is already installed"
+    [ "$failed" = 0 ] || echo "WARN: an earlier attempt failed; if features report an old schema, run db migrate" >&2
+    exit 0
+  fi
+  failed=1
+  echo "db install failed (attempt $i of $tries)" >&2
+  [ "$i" -ge "$tries" ] || sleep "$delay"
+done
+echo "db install failed $tries times; the service does not start" >&2
+exit 1
+EOF
+chmod 0755 /usr/local/bin/mos-db-install.sh
+
+# Path of an installed server binary. $1 is the public name, $2 the name that an older
+# mos_version installs. When both files are present, the newer one wins.
+server_bin() {
+  local new="/usr/local/bin/$1" old="/usr/local/bin/$2"
+  if [ -x "$new" ] && { [ ! -x "$old" ] || [ ! "$old" -nt "$new" ]; }; then
+    echo "$new"
+  elif [ -x "$old" ]; then
+    echo "$old"
+  else
+    echo "neither $new nor $old is installed" >&2
+    return 1
+  fi
+}
+HUB_BIN=$(server_bin mountos.hub appserv)
 
 cat >/etc/systemd/system/appserv.service <<EOF
 [Unit]
-Description=mountOS appserv
+Description=mountos.hub
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -110,20 +212,19 @@ EnvironmentFile=/etc/mountos/appserv.env
 EnvironmentFile=-/etc/mountos/appserv.secret.env
 ExecStartPre=/usr/local/bin/mos-fetch-vault-config.sh ${key_vault_uri} %{ if vault_ca_source == "kv" }${hub_vault_ca_secret}%{ else }-%{ endif } ${appserv_secret_id_secret} ${identity_client_id} /etc/mountos/appserv.secret.env
 %{ endif ~}
-# '-' prefix: db install is one-time schema setup against the SHARED admin DB.
-# Once installed (by this node's first boot, a replacement, or another instance
-# in the fleet) every later start exits non-zero with "already installed".
-# Without '-' that blocks ExecStart forever, and the VMSS automatic instance
-# repair then recreates the instance in an endless loop. appserv_count > 1 by
-# default, so even the FIRST boot has a loser node that hits this immediately.
-ExecStartPre=-/usr/local/bin/appserv db install
-ExecStart=/usr/local/bin/appserv
+ExecStartPre=/usr/local/bin/mos-fetch-hub-tls.sh ${key_vault_uri} ${hub_tls_secret} ${identity_client_id}
+ExecStartPre=/usr/local/bin/mos-db-install.sh $HUB_BIN
+# Covers the bounded db install retries.
+TimeoutStartSec=900
+ExecStart=$HUB_BIN
 # Every HTTP client, node RPC connection and database connection uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
 # The service ends its requests at SIGTERM, for at most 2 minutes. Keep the
 # stop time above that limit.
 TimeoutStopSec=150
+OOMScoreAdjust=-900
+MemorySwapMax=infinity
 RestartSec=10
 
 [Install]
@@ -131,5 +232,7 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now appserv
+# --no-block: the start fails until the secrets and the database are ready. systemd
+# retries, and the rest of this script must still run.
+systemctl enable --now --no-block appserv
 systemctl show appserv -p LimitNOFILE

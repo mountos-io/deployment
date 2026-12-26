@@ -21,14 +21,20 @@ variable "region_vpc_mode" {
 
 variable "region_vpc_cidr" {
   type        = string
-  description = "CIDR for the region's dedicated VPC. Used only when region_vpc_mode = dedicated. Must not overlap the hub VPC CIDR (var.vpc_cidr)."
+  description = "CIDR for the region's dedicated VPC, /16 to /20. Used only when region_vpc_mode = dedicated. Must not overlap the hub VPC CIDR (var.vpc_cidr). A new value replaces the VPC and its subnets."
   default     = "10.1.0.0/16"
+
+  validation {
+    condition     = can(cidrsubnet(var.region_vpc_cidr, 24 - tonumber(split("/", var.region_vpc_cidr)[1]), 12)) && can(regex("/(1[6-9]|20)$", var.region_vpc_cidr))
+    error_message = "region_vpc_cidr must be a /16 to /20 IPv4 CIDR."
+  }
 }
 
 locals {
   region_dedicated_vpc = var.region_vpc_mode == "dedicated"
-  region_public_cidrs  = ["10.1.0.0/24", "10.1.1.0/24", "10.1.2.0/24"]
-  region_private_cidrs = ["10.1.10.0/24", "10.1.11.0/24", "10.1.12.0/24"]
+  region_subnet_bits   = 24 - tonumber(split("/", var.region_vpc_cidr)[1])
+  region_public_cidrs  = [for n in [0, 1, 2] : cidrsubnet(var.region_vpc_cidr, local.region_subnet_bits, n)]
+  region_private_cidrs = [for n in [10, 11, 12] : cidrsubnet(var.region_vpc_cidr, local.region_subnet_bits, n)]
 
   # Region-scoped resources (SGs, RDS) attach to these instead of
   # aws_vpc.main / aws_subnet.private so they land in the right VPC in either

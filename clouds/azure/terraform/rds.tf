@@ -1,11 +1,9 @@
 # Admin DB (mountos_admin) on Postgres Flexible Server. Provisioned only when
 # admin_db_mode = provision-pg.
 #
-# PARITY GAP vs AWS: RDS has manage_master_user_password (AWS-managed, rotated,
-# NEVER a Terraform value). Postgres Flexible Server has no equivalent for
-# password auth — same gap already documented for GCP's Cloud SQL. Generated
-# via random_password and stored in Key Vault; this DOES make the password a
-# Terraform value (present in tfstate), unlike AWS.
+# The password is a Terraform value: random_password keeps it in tfstate, so
+# only state encryption and access control protect it. It is also stored in
+# Key Vault. It changes only when Terraform replaces the random_password.
 resource "random_password" "admin_db" {
   count            = local.provision_pg ? 1 : 0
   length           = 32
@@ -27,7 +25,7 @@ resource "azurerm_subnet" "admin_db" {
   name                 = "${local.name_root}-admin-db"
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = azurerm_virtual_network.main.name
-  address_prefixes     = ["10.0.20.0/24"]
+  address_prefixes     = [cidrsubnet(var.vnet_cidr, 24 - tonumber(split("/", var.vnet_cidr)[1]), 20)]
 
   delegation {
     name = "postgres"

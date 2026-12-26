@@ -99,25 +99,50 @@ fi
 # ONE --pkg per invocation: the installer honors only the LAST --pkg flag when
 # given more than one in a single call, silently skipping the earlier ones.
 curl -fsSL https://mountos.sh/install -o /tmp/mos-install.sh
-if [ -n "${mos_installer_sha256}" ]; then echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch"; exit 1; }; else echo "WARN: mos_installer_sha256 unset; installing without verification"; fi
+if [ -n "${mos_installer_sha256}" ]; then
+  echo "${mos_installer_sha256}  /tmp/mos-install.sh" | sha256sum -c - || { echo "installer checksum mismatch" >&2; exit 1; }
+elif [ "${mode}" = "production" ]; then
+  echo "mos_installer_sha256 is required in production mode; not installing" >&2
+  exit 1
+else
+  echo "WARN: mos_installer_sha256 unset; installing without verification" >&2
+fi
 %{ if mos_version != "" ~}
-bash /tmp/mos-install.sh --pkg mountos-cli-linux --version ${mos_version}%{ if !pfkit_enabled } --no-pfkit%{ endif }
+bash /tmp/mos-install.sh --pkg mountos-cli-linux --version ${mos_version}%{ if !pfkit_enabled || pfkit_version != "" } --no-pfkit%{ endif }
 %{ else ~}
-bash /tmp/mos-install.sh --pkg mountos-cli-linux%{ if !pfkit_enabled } --no-pfkit%{ endif }
+bash /tmp/mos-install.sh --pkg mountos-cli-linux%{ if !pfkit_enabled || pfkit_version != "" } --no-pfkit%{ endif }
 %{ endif ~}
 
 %{ if pfkit_enabled ~}
-# pfkit is its own package. Install it when the client install did not bring it. It
-# does not start by itself and needs kernel BTF. A mount works without it.
-[ -x /usr/local/bin/pfkit ] || bash /tmp/mos-install.sh --pkg mountos-pfkit || echo "WARN: pfkit package did not install" >&2
-if [ -x /usr/local/bin/pfkit ] && [ -r /sys/kernel/btf/vmlinux ]; then
-  cat >/etc/systemd/system/pfkit.service <<'EOF'
+# Path of an installed server binary. $1 is the public name, $2 the name that an older
+# mos_version installs. When both files are present, the newer one wins.
+server_bin() {
+  local new="/usr/local/bin/$1" old="/usr/local/bin/$2"
+  if [ -x "$new" ] && { [ ! -x "$old" ] || [ ! "$old" -nt "$new" ]; }; then
+    echo "$new"
+  elif [ -x "$old" ]; then
+    echo "$old"
+  else
+    echo "neither $new nor $old is installed" >&2
+    return 1
+  fi
+}
+# mountos.pfkit is its own package. Install it when the client install did not bring it.
+# It does not start by itself and needs kernel BTF. A mount works without it.
+%{ if pfkit_version != "" ~}
+bash /tmp/mos-install.sh --pkg mountos.pfkit --version ${pfkit_version} || echo "WARN: mountos.pfkit ${pfkit_version} did not install" >&2
+%{ else ~}
+server_bin mountos.pfkit pfkit >/dev/null 2>&1 || bash /tmp/mos-install.sh --pkg mountos.pfkit || echo "WARN: mountos.pfkit package did not install" >&2
+%{ endif ~}
+PFKIT_BIN=$(server_bin mountos.pfkit pfkit) || PFKIT_BIN=""
+if [ -n "$PFKIT_BIN" ] && [ -r /sys/kernel/btf/vmlinux ]; then
+  cat >/etc/systemd/system/pfkit.service <<EOF
 [Unit]
-Description=pfkit prefetch hints for mountOS mounts
+Description=mountos.pfkit prefetch hints for mountOS mounts
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/pfkit --agent=false
+ExecStart=$PFKIT_BIN --agent=false
 Restart=on-failure
 RestartSec=5
 
@@ -125,9 +150,9 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now pfkit.service || echo "WARN: pfkit did not start; mounts work without it" >&2
+  systemctl enable --now pfkit.service || echo "WARN: mountos.pfkit did not start; mounts work without it" >&2
 else
-  echo "WARN: pfkit not started (binary missing or kernel has no BTF); mounts work without it" >&2
+  echo "WARN: mountos.pfkit not started (binary missing or kernel has no BTF); mounts work without it" >&2
 fi
 %{ endif ~}
 

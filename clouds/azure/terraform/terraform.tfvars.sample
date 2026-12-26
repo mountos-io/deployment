@@ -26,6 +26,10 @@ dns_zone_resource_group = "" # required when dns_zone_name is set
 # integrated CA, Let's Encrypt, or import an existing PFX).
 hub_certificate_secret_id = ""
 
+# CA certificate (public) of the hub server certificate, which the gateway
+# checks. `make hub-cert` prints it (README, Quick start). REQUIRED.
+hub_backend_ca_pem = ""
+
 # client_cidr is intentionally NOT set here: it defaults to 0.0.0.0/0.
 # Client-facing ports (client discovery, client mount, client byte plane) are
 # internet-facing BY DESIGN and authenticated at the application layer (Noise +
@@ -47,6 +51,7 @@ appserv_vm_size = "Standard_D2ps_v5"
 # admin_client_public_ip` after apply.
 # admin_client_enabled = true
 # admin_domain         = "admin.acme.com" # separate from hub_domain
+# admin_client_commit = "" # 40 hex digits, required when enabled in production
 # admin_client_vm_size = "Standard_B2pts_v2"
 
 # Admin DB (PostgreSQL dialect). RECOMMENDED: byo — bring a managed HA
@@ -54,11 +59,11 @@ appserv_vm_size = "Standard_D2ps_v5"
 # holds your DSN (set ADMIN_DB_URL in answers.env for `make bootstrap`; it is
 # not a Terraform variable, so it never lands in tfstate). provision-pg is the
 # eval/simple alternative: a ZoneRedundant Postgres Flexible Server whose
-# generated password IS a Terraform value (rds.tf's PARITY GAP note) and is
+# generated password IS a Terraform value (see rds.tf) and is
 # stored in Key Vault — build the DSN from `terraform output admin_db_host` +
 # the admin_db_secret_id Key Vault secret.
 admin_db_mode             = "byo"
-admin_db_provider_version = "18" # PostgreSQL major version (byo: your server's)
+admin_db_provider_version = "16" # PostgreSQL major version (byo: your server's)
 
 # provision-pg mode only:
 db_sku        = "GP_Standard_D2s_v3"
@@ -84,9 +89,14 @@ vault_secret_id = ""
 
 # mountOS package version. Empty installs latest.
 mos_version = ""
+# Each package has its own version numbers. Set these for a pinned deployment.
+# An empty one uses mos_version (pfkit: the latest).
+hub_version   = "" # mountos.hub
+data_version  = "" # mountos.data and mountos.gc
+block_version = "" # mountos.block
 
-# sha256 of the https://mountos.sh/install installer script; when set, cloud-init verifies
-# the download before executing it. Strongly recommended for production.
+# sha256 of the https://mountos.sh/install installer script. Boot verifies the
+# download before it runs it. Required when mode = production.
 mos_installer_sha256 = ""
 
 # Email for Azure Monitor alert notifications (action group). Empty disables it.
@@ -95,8 +105,9 @@ alarm_email = ""
 # ---------- region (dataserv + co-located gcserv) ----------
 
 # Cluster UUID this region belongs to. Comes from the HUB provision step
-# (created via the Admin SDK after the hub is up). Not created here.
-region_cluster_id = "00000000-0000-0000-0000-000000000000"
+# (created via the Admin SDK after the hub is up). Not created here. For the
+# FIRST apply leave it empty with dataserv_count = 0, then set both.
+region_cluster_id = ""
 
 # VNet placement for region resources. shared (default): region lives in the
 # hub's VNet — simplest, no extra networking. dedicated: the region gets its
@@ -109,7 +120,7 @@ region_vnet_cidr_public  = "10.1.0.0/24"  # used only when region_vpc_mode = ded
 region_vnet_cidr_private = "10.1.10.0/24" # used only when region_vpc_mode = dedicated
 
 # dataserv fleet (arm64). 1 per zone for raft quorum.
-dataserv_count   = 3
+dataserv_count   = 0
 dataserv_vm_size = "Standard_D8ps_v5"
 
 # METAENGINE_ARENA_SIZE unit string. ~5M files/GiB; prod is much larger.
@@ -118,20 +129,17 @@ arena_size = "1GB"
 # Raft data disk (Premium_LRS) at /mnt/raft. Ephemeral per instance; quorum re-syncs on replacement.
 raft_disk_gb = 100
 
-# Run gcserv co-located on each dataserv instance.
-gcserv_colocated = true
-
 # Region DB (mountos_data). RECOMMENDED: byo — bring a managed HA PostgreSQL
 # (separate database from the hub admin DB; may be a different server/engine
 # version). Set REGION_DB_URL in the `make region-bootstrap` environment; it is
 # never a Terraform value. provision-pg is the eval/simple alternative — same
-# password parity gap as the admin DB note above (region_db_host +
+# password note as the admin DB note above (region_db_host +
 # region_db_secret_id outputs give the DSN parts).
 region_db_mode             = "byo"
 region_db_sku              = "GP_Standard_D2s_v3" # provision-pg mode only
 region_db_storage_gb       = 128                  # GiB, provision-pg mode only
 region_db_username         = "mountos"            # provision-pg mode only
-region_db_provider_version = "18"
+region_db_provider_version = "16"
 
 # Region secret store; same model as the hub's. azure (RECOMMENDED): region
 # services read/write the REGION Key Vault directly with their managed
@@ -155,6 +163,11 @@ region_vault_secret_id = ""
 # the same mountos/data/* policy).
 block_enable = false
 
+# hashicorp only, recommended: a separate AppRole for block nodes. Empty uses
+# the region AppRole above.
+# block_vault_role_id   = ""
+# block_vault_secret_id = ""
+
 # Every blockserv instance to provision for this block storage. Register copysets
 # on the hub first (Admin SDK registerCopyset/registerCopysetsBulk); each call mints
 # two block_volume_id UUIDs, one per paired server - list every minted UUID here,
@@ -170,3 +183,6 @@ block_members = [
 # Network-optimized arm64 family and throughput-oriented cache disk per member.
 block_vm_size  = "Standard_D8ps_v5"
 block_cache_gb = 500
+
+# Address range of your AzureBastionSubnet. Opens port 22 from it to the nodes.
+# bastion_subnet_cidr = ""

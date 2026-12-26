@@ -43,26 +43,32 @@ vault_provider = "aws"
 
 # ---------- binary ----------
 mos_version = "" # empty installs latest
+# Each package has its own version numbers. Set these for a pinned deployment.
+# An empty one uses mos_version (pfkit: the latest).
+hub_version   = "" # mountos.hub
+data_version  = "" # mountos.data and mountos.gc
+block_version = "" # mountos.block
+client_version = "" # mount-test clients
+pfkit_version  = "" # mountos.pfkit
 
 # ---------- region (dataserv + co-located gcserv) ----------
-# region_cluster_id is a PLACEHOLDER (all-zero UUID) for the FIRST apply —
-# dataserv boots but can't register until this is replaced with the real
-# cluster UUID from the provision step (create an account + region on the hub
-# via the Admin SDK — see mountos-servers/docs/ai/static/skills/provision.md),
-# then `make apply` again.
-region_cluster_id      = "00000000-0000-0000-0000-000000000000"
-dataserv_count         = 3
+# FIRST apply: leave region_cluster_id empty and dataserv_count = 0. After the
+# hub is up and the region exists (create an account + region via the Admin SDK,
+# see mountos-servers/docs/ai/static/skills/provision.md), set the cluster UUID
+# and dataserv_count = 3, then `make apply` again.
+region_cluster_id      = ""
+dataserv_count         = 0
 dataserv_instance_type = "r7g.large" # memory-optimized, 1/4 the size of the production default
 arena_size             = "1GB"
 raft_ebs_gb            = 30    # reduced from the 100GB production default; demo data is disposable
 region_db_mode         = "byo" # points at the shared admin RDS instance, see REGION_DB_URL in answers.sample.env
 region_vault_provider  = "aws"
-gcserv_colocated       = true
 
 # ---------- blockserv (add in a later apply, once a block storage exists) ----------
 # Left disabled for the first apply — block_volume_id UUIDs don't exist until
 # a block storage is provisioned via the Admin SDK after the hub+region are up.
 block_enable = false
+# block_ami_id = "ami-..." # required when block_enable = true
 # block_members = [
 #   { block_volume_id = "<uuid-1>", az_index = 0 },
 #   { block_volume_id = "<uuid-2>", az_index = 1 },

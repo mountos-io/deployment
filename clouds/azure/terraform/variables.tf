@@ -54,8 +54,13 @@ variable "admin_db_mode" {
 
 variable "admin_db_provider_version" {
   type        = string
-  description = "Admin DB engine major version (PostgreSQL)."
-  default     = "18"
+  description = "Admin DB engine major version (PostgreSQL). The azurerm provider accepts 11 to 16."
+  default     = "16"
+
+  validation {
+    condition     = contains(["11", "12", "13", "14", "15", "16"], var.admin_db_provider_version)
+    error_message = "admin_db_provider_version must be 11, 12, 13, 14, 15 or 16."
+  }
 }
 
 variable "db_sku" {
@@ -132,20 +137,72 @@ variable "alarm_email" {
 
 variable "mos_version" {
   type        = string
-  description = "mountOS package version to install. Empty installs latest."
+  description = "mountOS package version for each package variable that is empty (hub_version, data_version, block_version). Each package has its own version numbers, so set those for a pinned deployment. Empty installs latest."
   default     = ""
 
   # The value is pasted unquoted into root shell scripts at first boot.
   validation {
-    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$", var.mos_version))
-    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore, plus and hyphen."
+    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.mos_version))
+    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "hub_version" {
+  type        = string
+  description = "mountos.hub package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.hub_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.hub_version))
+    error_message = "hub_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "data_version" {
+  type        = string
+  description = "Package version of mountos.data and mountos.gc (one version for both). Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.data_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.data_version))
+    error_message = "data_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "block_version" {
+  type        = string
+  description = "mountos.block package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.block_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.block_version))
+    error_message = "block_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "admin_client_commit" {
+  type        = string
+  description = "Commit (40 hex digits) of mountos-admin-client that the admin instance builds. Required when admin_client_enabled = true and mode = production. Empty builds the main branch."
+  default     = ""
+
+  validation {
+    condition     = var.admin_client_commit == "" ? !(var.admin_client_enabled && var.mode == "production") : can(regex("^[0-9a-f]{40}$", var.admin_client_commit))
+    error_message = "admin_client_commit must be a 40 hex digit commit. It can be empty only when the admin client is disabled or mode = non-production."
   }
 }
 
 variable "mos_installer_sha256" {
   type        = string
-  description = "Optional sha256 of the mountos.sh/install installer script; when set, cloud-init verifies before executing."
+  description = "sha256 of the mountos.sh/install installer script. Boot verifies it before it runs the script. Required when mode = production."
   default     = ""
+
+  validation {
+    condition     = var.mos_installer_sha256 == "" ? var.mode != "production" : can(regex("^[0-9a-fA-F]{64}$", var.mos_installer_sha256))
+    error_message = "mos_installer_sha256 must be the 64 hex digit sha256 of the installer script. It can be empty only when mode = non-production."
+  }
 }
 
 variable "dns_zone_name" {
@@ -164,6 +221,17 @@ variable "hub_certificate_secret_id" {
   type        = string
   description = "Existing Key Vault certificate secret id for the App Gateway HTTPS listener. REQUIRED — Azure has no zero-touch DNS-validated managed-cert primitive like AWS ACM or Google-managed certs; the operator must bring their own certificate (issue via Key Vault's integrated CA, Let's Encrypt, or import an existing one)."
   default     = ""
+}
+
+variable "hub_backend_ca_pem" {
+  type        = string
+  description = "CA certificate (PEM, public) of the hub server certificate. The Application Gateway trusts it. `make hub-cert` makes the CA and prints this value; see the README, Quick start. A plan of the gateway fails while it is empty."
+  default     = ""
+
+  validation {
+    condition     = var.hub_backend_ca_pem == "" || (can(regex("BEGIN CERTIFICATE", var.hub_backend_ca_pem)) && !can(regex("PRIVATE KEY", var.hub_backend_ca_pem)))
+    error_message = "hub_backend_ca_pem must be a certificate in PEM form, with no private key."
+  }
 }
 
 variable "resource_prefix" {
@@ -204,7 +272,11 @@ variable "admin_client_vm_size" {
 locals {
   provision_pg  = var.admin_db_mode == "provision-pg"
   hub_hashicorp = var.vault_provider == "hashicorp"
-  name_root     = var.resource_prefix != "" ? "mountos-${var.resource_prefix}" : "mountos"
+
+  hub_mos_version   = var.hub_version != "" ? var.hub_version : var.mos_version
+  data_mos_version  = var.data_version != "" ? var.data_version : var.mos_version
+  block_mos_version = var.block_version != "" ? var.block_version : var.mos_version
+  name_root         = var.resource_prefix != "" ? "mountos-${var.resource_prefix}" : "mountos"
   # kv: instances fetch the byo Vault's private CA from the hub Key Vault
   # (published by Terraform from vault_ca_pem). system: byo Vault with a
   # publicly-trusted cert — no CA fetch, no VAULT_CACERT. Unused by the azure
@@ -213,7 +285,7 @@ locals {
   # No DB DSN is EVER a Terraform value. provision-pg: seed-vault.sh gets
   # ADMIN_DB_URL built from admin_db_host + the Key Vault password secret
   # (admin_db_secret_id output; the password itself is still in tfstate via
-  # random_password — see rds.tf's PARITY GAP note). byo: the operator sets
+  # random_password — see rds.tf). byo: the operator sets
   # ADMIN_DB_URL in answers.env for the seed step — Terraform neither needs
   # nor stores it.
 }
@@ -227,4 +299,15 @@ variable "appserv_db_max_open_conns" {
   type        = string
   description = "DB_MAX_OPEN_CONNS for appserv against the admin DB. Empty = let the binary size its own pool (min(max(8*vCPU,50),200), x4 if distributed)."
   default     = ""
+}
+
+variable "bastion_subnet_cidr" {
+  type        = string
+  description = "Address range of your AzureBastionSubnet. Set it to open port 22 from that range to the hub and region nodes. Empty opens no SSH access."
+  default     = ""
+
+  validation {
+    condition     = var.bastion_subnet_cidr == "" || can(cidrnetmask(var.bastion_subnet_cidr))
+    error_message = "bastion_subnet_cidr must be empty or an IPv4 range in CIDR form."
+  }
 }

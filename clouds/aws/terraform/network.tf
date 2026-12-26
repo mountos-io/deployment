@@ -1,6 +1,23 @@
 variable "vpc_cidr" {
-  type    = string
-  default = "10.0.0.0/16"
+  type        = string
+  description = "CIDR of the hub VPC, /16 to /20. The subnets are /24 blocks 0-2 (public) and 10-12 (private) of it. A new value replaces the VPC and its subnets."
+  default     = "10.0.0.0/16"
+
+  validation {
+    condition     = can(cidrsubnet(var.vpc_cidr, 24 - tonumber(split("/", var.vpc_cidr)[1]), 12)) && can(regex("/(1[6-9]|20)$", var.vpc_cidr))
+    error_message = "vpc_cidr must be a /16 to /20 IPv4 CIDR."
+  }
+}
+
+variable "availability_zones" {
+  type        = list(string)
+  description = "Three availability zones of var.region. Empty uses zones a, b and c. A change replaces the subnets in the changed zones."
+  default     = []
+
+  validation {
+    condition     = length(var.availability_zones) == 0 || length(var.availability_zones) == 3
+    error_message = "availability_zones must be empty or name three zones."
+  }
 }
 
 # NAT egress for private subnets. Set false to skip NAT egress.
@@ -10,9 +27,10 @@ variable "enable_nat" {
 }
 
 locals {
-  azs           = [for s in ["a", "b", "c"] : "${var.region}${s}"]
-  public_cidrs  = ["10.0.0.0/24", "10.0.1.0/24", "10.0.2.0/24"]
-  private_cidrs = ["10.0.10.0/24", "10.0.11.0/24", "10.0.12.0/24"]
+  azs           = length(var.availability_zones) > 0 ? var.availability_zones : [for s in ["a", "b", "c"] : "${var.region}${s}"]
+  subnet_bits   = 24 - tonumber(split("/", var.vpc_cidr)[1])
+  public_cidrs  = [for n in [0, 1, 2] : cidrsubnet(var.vpc_cidr, local.subnet_bits, n)]
+  private_cidrs = [for n in [10, 11, 12] : cidrsubnet(var.vpc_cidr, local.subnet_bits, n)]
 }
 
 resource "aws_vpc" "main" {

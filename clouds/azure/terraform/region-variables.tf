@@ -2,13 +2,26 @@
 
 variable "region_cluster_id" {
   type        = string
-  description = "Cluster UUID this region belongs to. Created on the HUB via the Admin SDK after the hub is up; supplied here after the provision step."
+  description = "Cluster UUID this region belongs to. Created on the HUB via the Admin SDK after the hub is up. It can stay empty only for the first apply, with dataserv_count = 0 and no block members."
+  default     = ""
+
+  validation {
+    condition = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.region_cluster_id)) || (
+      var.region_cluster_id == "" && var.dataserv_count == 0 && !(var.block_enable && length(var.block_members) > 0)
+    )
+    error_message = "region_cluster_id must be the region cluster UUID. It can be empty only when dataserv_count = 0 and no block member is listed."
+  }
 }
 
 variable "dataserv_count" {
   type        = number
-  description = "Desired/min/max dataserv instances in the VMSS (1 per zone for raft quorum)."
+  description = "Desired/min/max dataserv instances in the VMSS (1 per zone for raft quorum). Use 0 for the first apply, before the secret store is seeded and the region cluster exists."
   default     = 3
+
+  validation {
+    condition     = var.dataserv_count >= 0
+    error_message = "dataserv_count must be 0 or more."
+  }
 }
 
 variable "dataserv_vm_size" {
@@ -27,12 +40,6 @@ variable "raft_disk_gb" {
   type        = number
   description = "Raft data dir disk size (GiB) at /mnt/raft. Ephemeral per instance; quorum re-syncs on replacement."
   default     = 100
-}
-
-variable "gcserv_colocated" {
-  type        = bool
-  description = "Run gcserv as a second systemd unit on each dataserv instance."
-  default     = true
 }
 
 variable "region_db_mode" {
@@ -65,8 +72,13 @@ variable "region_db_username" {
 
 variable "region_db_provider_version" {
   type        = string
-  description = "Region Postgres engine major version (decoupled from the hub DB)."
-  default     = "18"
+  description = "Region Postgres engine major version (decoupled from the hub DB). The azurerm provider accepts 11 to 16."
+  default     = "16"
+
+  validation {
+    condition     = contains(["11", "12", "13", "14", "15", "16"], var.region_db_provider_version)
+    error_message = "region_db_provider_version must be 11, 12, 13, 14, 15 or 16."
+  }
 }
 
 # Region secret store; same model as the hub's (see variables.tf): azure =
@@ -110,6 +122,26 @@ variable "region_vault_secret_id" {
   description = "dataserv AppRole secret_id for the byo region Vault (short-TTL; prefer Key Vault/wrapped in real use). hashicorp provider only."
   sensitive   = true
   default     = ""
+}
+
+# A separate byo Vault AppRole for block nodes, so that a block node cannot read
+# what the data nodes can. Empty: block nodes use the region AppRole.
+variable "block_vault_role_id" {
+  type        = string
+  description = "blockserv AppRole role_id for the byo region Vault (from the region seed step). hashicorp provider only. Empty: blockserv uses region_vault_role_id."
+  default     = ""
+}
+
+variable "block_vault_secret_id" {
+  type        = string
+  description = "blockserv AppRole secret_id for the byo region Vault. Needs block_vault_role_id. hashicorp provider only."
+  sensitive   = true
+  default     = ""
+
+  validation {
+    condition     = var.block_vault_secret_id == "" || var.block_vault_role_id != ""
+    error_message = "block_vault_secret_id needs block_vault_role_id."
+  }
 }
 
 locals {

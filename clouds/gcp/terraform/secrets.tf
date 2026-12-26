@@ -83,6 +83,20 @@ resource "google_secret_manager_secret_version" "region_vault_secret_id" {
   secret_data = var.region_vault_secret_id
 }
 
+resource "google_secret_manager_secret" "block_vault_secret_id" {
+  count     = local.region_hashicorp && local.block_own_role ? 1 : 0
+  secret_id = local.block_secret_id_name
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "block_vault_secret_id" {
+  count       = local.region_hashicorp && var.block_vault_secret_id != "" ? 1 : 0
+  secret      = google_secret_manager_secret.block_vault_secret_id[0].id
+  secret_data = var.block_vault_secret_id
+}
+
 # ---------- cloud-native secret store (vault_provider = gcp) ----------
 # The servers map logical paths to Secret Manager ids as mountos__<path> with
 # "/" -> "__" (mountos-servers/internal/secrets/gcp.go). Terraform pre-creates

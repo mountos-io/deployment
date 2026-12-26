@@ -140,8 +140,11 @@ resource "azurerm_linux_virtual_machine" "admin_client" {
   custom_data = base64encode(templatefile("${path.module}/cloud-init.admin.sh.tftpl", {
     key_vault_uri = azurerm_key_vault.hub.vault_uri
     secret_name   = local.admin_client_secret_name
-    admin_domain  = var.admin_domain
-    hub_domain    = var.hub_domain
+    mode          = var.mode
+
+    admin_client_commit = var.admin_client_commit
+    admin_domain        = var.admin_domain
+    hub_domain          = var.hub_domain
   }))
 
   lifecycle {

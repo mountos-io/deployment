@@ -51,6 +51,19 @@ variable "block_delete_mode" {
   }
 }
 
+variable "block_machine_image" {
+  type        = string
+  description = "Image (self_link) of the blockserv members. Empty uses machine_image. One of the two is required when block_enable = true: an unpinned image changes with each Debian release and then every member is replaced in one apply. For an existing mesh, set the image that the members run now."
+  default     = ""
+}
+
 locals {
+  block_image = var.block_machine_image != "" ? var.block_machine_image : var.machine_image
+
+  block_own_role      = var.block_vault_role_id != ""
+  block_vault_role_id = local.block_own_role ? var.block_vault_role_id : var.region_vault_role_id
+  # Secret that holds the AppRole secret_id of the block nodes.
+  block_secret_id_name = local.block_own_role ? "${local.name_root}-block-vault-secret-id" : local.region_vault_secret_id_name
+
   block_members_map = var.block_enable ? { for m in var.block_members : m.block_volume_id => m } : {}
 }

@@ -5,6 +5,13 @@ region          = "westus2"
 resource_prefix = "demo"          # must match the hub
 srpc_addr       = "hub.acme.com:9443"
 mos_version     = ""              # must match the hub release
+block_version   = ""              # mountos.block version; empty uses mos_version
+
+# REGION_CLUSTER_ID of the hub region (required).
+region_cluster_id = ""
+
+mode                 = "production"
+mos_installer_sha256 = "" # required in production: sha256 of https://mountos.sh/install
 
 admin_ssh_public_key = "ssh-rsa AAAA... you@host" # RSA only, Azure rejects ed25519
 

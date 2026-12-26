@@ -47,7 +47,7 @@ appserv_machine_type = "t2a-standard-2"
 # answers.env for `make bootstrap`; it is not a Terraform variable, so it
 # never lands in tfstate). provision-sql is the eval/simple alternative: a
 # regional Cloud SQL Postgres whose password is a Terraform value
-# (random_password, stored in Secret Manager — see rds.tf's PARITY GAP note).
+# (random_password, stored in Secret Manager — see rds.tf).
 admin_db_mode             = "byo"
 admin_db_provider_version = "POSTGRES_18" # byo: your server's major version
 
@@ -55,6 +55,7 @@ admin_db_provider_version = "POSTGRES_18" # byo: your server's major version
 db_tier     = "db-custom-2-8192"
 db_disk_gb  = 100
 db_username = "mountos"
+# db_edition  = "ENTERPRISE" # db-custom-* tiers need ENTERPRISE
 # No db_password var. Build ADMIN_DB_URL for `make bootstrap` from
 # `terraform output admin_db_host` + the admin_db_password_secret secret
 # (`gcloud secrets versions access latest --secret=mountos-admin-db-password`).
@@ -78,9 +79,14 @@ vault_secret_id = ""
 
 # mountOS package version. Empty installs latest.
 mos_version = ""
+# Each package has its own version numbers. Set these for a pinned deployment.
+# An empty one uses mos_version (pfkit: the latest).
+hub_version   = "" # mountos.hub
+data_version  = "" # mountos.data and mountos.gc
+block_version = "" # mountos.block
 
-# sha256 of the https://mountos.sh/install installer script; when set, cloud-init verifies
-# the download before executing it. Strongly recommended for production.
+# sha256 of the https://mountos.sh/install installer script. Boot verifies the
+# download before it runs it. Required when mode = production.
 mos_installer_sha256 = ""
 
 # Email for Cloud Monitoring alert notifications. Empty disables the channel.
@@ -89,8 +95,9 @@ alarm_email = ""
 # ---------- region (dataserv + co-located gcserv) ----------
 
 # Cluster UUID this region belongs to. Comes from the HUB provision step
-# (created via the Admin SDK after the hub is up). Not created here.
-region_cluster_id = "00000000-0000-0000-0000-000000000000"
+# (created via the Admin SDK after the hub is up). Not created here. For the
+# FIRST apply leave it empty with dataserv_count = 0, then set both.
+region_cluster_id = ""
 
 # VPC placement for region resources. shared (default): region lives in the
 # hub's network — simplest, no extra networking. dedicated: the region gets
@@ -101,7 +108,7 @@ region_vpc_mode        = "shared"
 region_vpc_cidr_public = "10.1.0.0/24" # used only when region_vpc_mode = dedicated
 
 # dataserv fleet (arm64). 1 per zone for raft quorum.
-dataserv_count        = 3
+dataserv_count        = 0
 dataserv_machine_type = "t2a-standard-8"
 
 # METAENGINE_ARENA_SIZE unit string. ~5M files/GiB; prod is much larger.
@@ -110,20 +117,18 @@ arena_size = "1GB"
 # Raft data disk (pd-ssd) at /mnt/raft. Ephemeral per instance; quorum re-syncs on replacement.
 raft_disk_gb = 100
 
-# Run gcserv co-located on each dataserv instance.
-gcserv_colocated = true
-
 # Region DB (mountos_data). RECOMMENDED: byo — bring a managed HA PostgreSQL
 # (separate database from the hub admin DB; may be a different server/engine
 # version). Set REGION_DB_URL in the `make region-bootstrap` environment; it is
 # never a Terraform value. provision-sql is the eval/simple alternative (build
 # REGION_DB_URL from region_db_host + region_db_password_secret — see the
-# admin DB note above; same parity gap).
+# admin DB note above; the password is also in tfstate).
 region_db_mode             = "byo"
 region_db_tier             = "db-custom-2-8192" # provision-sql mode only
 region_db_disk_gb          = 100                # provision-sql mode only
 region_db_username         = "mountos"          # provision-sql mode only
 region_db_provider_version = "POSTGRES_18"
+# region_db_edition = "ENTERPRISE"
 
 # Region secret store; same model as the hub's. gcp (RECOMMENDED): hub and
 # region share the project's mountos__* Secret Manager namespace, isolated by
@@ -144,6 +149,14 @@ region_vault_secret_id = ""
 # Reuses the region Vault AppRole above (blockserv reads mountos/blockserv under
 # the same mountos/data/* policy).
 block_enable = false
+
+# Image of the block members (required when block_enable = true). For an
+# existing mesh, use the image that the members run now.
+# block_machine_image = "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/..."
+# hashicorp only, recommended: a separate AppRole for block nodes. Empty uses
+# the region AppRole above.
+# block_vault_role_id   = ""
+# block_vault_secret_id = ""
 
 # Every blockserv instance to provision for this block storage. Register copysets
 # on the hub first (Admin SDK registerCopyset/registerCopysetsBulk); each call mints
@@ -169,4 +182,5 @@ block_cache_gb     = 500
 # record for admin_domain at `terraform output admin_client_public_ip`.
 # admin_client_enabled      = true
 # admin_domain              = "admin.acme.com" # REQUIRED when enabled; separate from hub_domain
+# admin_client_commit = "" # 40 hex digits, required when enabled in production
 # admin_client_machine_type = "t2a-standard-1"

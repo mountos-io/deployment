@@ -67,10 +67,11 @@ resource "azurerm_linux_virtual_machine_scale_set" "dataserv" {
     network_security_group_id = local.region_nsg_id
 
     ip_configuration {
-      name                           = "internal"
-      primary                        = true
-      subnet_id                      = local.region_public_subnet.id
-      application_security_group_ids = var.gcserv_colocated ? [azurerm_application_security_group.dataserv.id, azurerm_application_security_group.gcserv.id] : [azurerm_application_security_group.dataserv.id]
+      name      = "internal"
+      primary   = true
+      subnet_id = local.region_public_subnet.id
+      # gcserv runs on every data node, so both groups apply.
+      application_security_group_ids = [azurerm_application_security_group.dataserv.id, azurerm_application_security_group.gcserv.id]
       public_ip_address {
         name                = "public"
         public_ip_prefix_id = azurerm_public_ip_prefix.dataserv.id
@@ -90,12 +91,12 @@ resource "azurerm_linux_virtual_machine_scale_set" "dataserv" {
     region_cluster_id          = var.region_cluster_id
     srpc_addr                  = "${azurerm_lb.appserv_srpc.frontend_ip_configuration[0].private_ip_address}:9443"
     arena_size                 = var.arena_size
-    mos_version                = var.mos_version
+    mos_version                = local.data_mos_version
+    mode                       = var.mode
     mos_installer_sha256       = var.mos_installer_sha256
     resource_prefix            = var.resource_prefix
     dataserv_db_max_open_conns = var.dataserv_db_max_open_conns
     gcserv_db_max_open_conns   = var.gcserv_db_max_open_conns
-    gcserv_colocated           = var.gcserv_colocated
   }))
 
   # Application Health extension, NOT health_probe_id: dataserv is reached on
@@ -105,8 +106,9 @@ resource "azurerm_linux_virtual_machine_scale_set" "dataserv" {
   # neither, the scale set is rejected at create time (terraform validate does
   # not catch it, the API does). The extension is that signal.
   #
-  # It reports the same /health the service already serves on its HTTP port,
-  # which for dataserv is the default PORT 8080. Co-located gcserv is moved to
+  # It opens a TCP connection to the dataserv HTTP port (default PORT 8080). It
+  # does not use /health: that fails while the database is down, and a new
+  # instance does not repair a database. Co-located gcserv is moved to
   # 8090 by gcserv.env precisely so it does not take this port. Neither port is
   # opened in the NSG; the probe is instance-local.
   extension {
@@ -116,9 +118,8 @@ resource "azurerm_linux_virtual_machine_scale_set" "dataserv" {
     type_handler_version       = "1.0"
     auto_upgrade_minor_version = true
     settings = jsonencode({
-      protocol    = "http"
-      port        = 8080
-      requestPath = "/health"
+      protocol = "tcp"
+      port     = 8080
     })
   }
 
@@ -132,7 +133,9 @@ resource "azurerm_linux_virtual_machine_scale_set" "dataserv" {
     max_batch_instance_percent              = 34
     max_unhealthy_instance_percent          = 34
     max_unhealthy_upgraded_instance_percent = 34
-    pause_time_between_batches              = "PT0S"
+    # The raft leader removes a dead voter only after about 3 minutes. A shorter
+    # pause can take a second voter down first and lose the quorum.
+    pause_time_between_batches = "PT5M"
   }
 
   depends_on = [

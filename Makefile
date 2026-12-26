@@ -1,7 +1,7 @@
 # mountOS init-hub (production) — client deploy package.
-# Every target is IDEMPOTENT and NON-DESTRUCTIVE. There is intentionally NO
-# destroy / down / DB-drop target: re-running apply/bootstrap only converges
-# forward. Decommissioning a hub is a deliberate manual runbook, never a button.
+# There is intentionally NO destroy / down / DB-drop target. apply can still
+# replace instances: read the plan. Decommissioning a hub is a deliberate manual
+# runbook, never a button.
 SHELL := /usr/bin/env bash
 HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 # Cloud demarcation: each cloud's substrate lives under clouds/<cloud>/terraform.
@@ -16,19 +16,20 @@ endif
 TF    := $(HERE)clouds/$(CLOUD)/terraform
 GOBIN_DIR ?= $(HOME)/go/bin
 
-.PHONY: help interview validate plan apply bootstrap verify upgrade region-bootstrap block-roll vuln
+.PHONY: help interview validate plan apply bootstrap verify upgrade region-bootstrap block-roll hub-cert vuln
 
 help:
 	@echo "mountOS init-hub (production):"
 	@echo "  interview  scaffold answers.env from the sample"
 	@echo "  validate   terraform fmt-check + validate (no cloud credentials needed)"
 	@echo "  plan       terraform plan  (preview the substrate)"
-	@echo "  apply      terraform apply (provision network/KMS/DB/compute/LBs; converges, never destroys)"
+	@echo "  apply      terraform apply (provision network/KMS/DB/compute/LBs; can replace instances, read the plan)"
 	@echo "  bootstrap  generate fresh keys -> seed the hub secret store (cloud-native or your byo Vault; run ONCE, operator-side)"
+	@echo "  hub-cert   Azure: make the private CA and the hub server certificate once (bootstrap runs it too)"
 	@echo "  verify     read-only health gates against the running hub"
-	@echo "  upgrade    set MOS_VERSION in answers.env, then 'make apply' to roll the ASG (no data touched)"
+	@echo "  upgrade    print the upgrade steps (changes nothing; full runbook: README, Upgrade)"
 	@echo "  region-bootstrap  seed the region secret store (dataserv/gcserv/blockserv keys, unconditional) + fan out hub<->region verifiers"
-	@echo "  block-roll  roll blockserv members ONE AT A TIME so the active-active mesh keeps serving (plain apply replaces them all together)"
+	@echo "  block-roll  replace block storage members one at a time, never both members of one copyset at once"
 	@echo "  vuln       govulncheck over the Go modules (bootstrap/keygen, verify)"
 	@echo ""
 	@echo "  CLOUD=$(CLOUD) (default aws). Substrate: clouds/$(CLOUD)/terraform"
@@ -53,22 +54,38 @@ apply:
 	@terraform -chdir="$(TF)" apply -var-file=terraform.tfvars
 
 bootstrap:
-	@bash "$(HERE)bootstrap/seed-vault.sh"
+	@CLOUD="$(CLOUD)" bash "$(HERE)bootstrap/seed-vault.sh"
+
+hub-cert:
+	@test "$(CLOUD)" = azure || { echo "hub-cert is for CLOUD=azure"; exit 1; }
+	@bash "$(HERE)bootstrap/azure-hub-cert.sh"
 
 region-bootstrap:
 	@bash "$(HERE)bootstrap/region-seed.sh"
 
 verify:
-	@bash "$(HERE)verify.sh"
+	@CLOUD="$(CLOUD)" bash "$(HERE)verify.sh"
 
+# The database migration runs on a node, inside the private network, so this
+# target only prints the steps.
 upgrade:
-	@echo "set MOS_VERSION in answers.env (+ tfvars), then: make apply  # rolling ASG refresh"
+	@echo "Upgrade steps: README.md, section Upgrade. Read it and the release notes first."
+	@echo ""
+	@echo "1.32 to 1.33 is NOT a rolling upgrade. It needs a maintenance window with all services stopped."
+	@echo ""
+	@echo "Later releases:"
+	@echo "  1. migrate the schema (hub, then data in each region)"
+	@echo "  2. set hub_version in clouds/$(CLOUD)/terraform/terraform.tfvars, make apply"
+	@echo "  3. set data_version, make apply (GCP: replace the data nodes by hand, one at a time)"
+	@echo "  4. set block_version, make block-roll"
+	@echo "  5. set client_version and pfkit_version (AWS test clients), make apply, upgrade the clients"
+	@echo ""
+	@echo "A plain apply replaces all changed block members at once. If the plan shows one, run make block-roll first (read its plans: a step can carry hub changes)."
+	@echo "Azure, and an AWS hub with appserv_direct_ip: make apply does not upgrade the running nodes. See README, Later releases."
 
-# blockserv members are per-member VMs, not an instance group, so nothing rolls
-# them for you. A plain apply replaces every changed member in the same run,
-# which takes the whole active-active mesh down at once. This walks them one at
-# a time instead. Read block-roll.sh's header for why terraform cannot express
-# this on its own.
+# Block storage members are single VMs, not an instance group. A plain apply
+# replaces every changed member in the same run. This replaces them one at a
+# time.
 block-roll:
 	@CLOUD="$(CLOUD)" "$(HERE)block-roll.sh"
 

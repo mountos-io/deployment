@@ -31,6 +31,9 @@ variable "client_cidr" {
 locals {
   srpc_range_from = 9500
   srpc_range_to   = 9600 # set PORT_RANGE=9500-9600 on blockserv
+
+  # Subnets of the hub nodes: public[0] in direct mode, else the private ones.
+  appserv_subnet_cidrs = var.appserv_direct_ip ? slice(local.public_cidrs, 0, 1) : local.private_cidrs
 }
 
 # ---------- security group shells (rules attached separately to avoid cross-SG cycles) ----------
@@ -130,21 +133,22 @@ resource "aws_vpc_security_group_ingress_rule" "appserv_srpc_from_external_block
 # dedicated mode: one CIDR-based rule covers all region services (same
 # port), since SG references don't work across the peered VPC boundary.
 resource "aws_vpc_security_group_ingress_rule" "appserv_srpc_from_region_cidr" {
-  count             = local.region_dedicated_vpc ? 1 : 0
+  count             = local.region_dedicated_vpc ? length(local.region_public_cidrs) : 0
   security_group_id = aws_security_group.appserv.id
-  cidr_ipv4         = var.region_vpc_cidr
+  cidr_ipv4         = local.region_public_cidrs[count.index]
   from_port         = 9443
   to_port           = 9443
   ip_protocol       = "tcp"
-  description       = "SRPC registration from the region VPC (dedicated mode)"
+  description       = "SRPC registration from the region node subnets (dedicated mode)"
 }
 # NLB health checks reach instance targets from the NLB nodes' OWN private IPs
 # (not the client's), so the SG-to-SG rules above never match them — without
 # this rule every SRPC target stays permanently unhealthy. SRPC itself is
-# Noise-authenticated, so a VPC-wide TCP allow is acceptable here.
+# Noise-authenticated. The NLB nodes sit in the public subnets.
 resource "aws_vpc_security_group_ingress_rule" "appserv_srpc_healthcheck" {
+  count             = length(local.public_cidrs)
   security_group_id = aws_security_group.appserv.id
-  cidr_ipv4         = var.vpc_cidr
+  cidr_ipv4         = local.public_cidrs[count.index]
   from_port         = 9443
   to_port           = 9443
   ip_protocol       = "tcp"
@@ -193,9 +197,9 @@ resource "aws_vpc_security_group_ingress_rule" "dataserv_srpc_from_appserv" {
   description                  = "SRPC from HUB (vault refresh, volume ops)"
 }
 resource "aws_vpc_security_group_ingress_rule" "dataserv_srpc_from_appserv_cidr" {
-  count             = local.region_dedicated_vpc ? 1 : 0
+  count             = local.region_dedicated_vpc ? length(local.appserv_subnet_cidrs) : 0
   security_group_id = aws_security_group.dataserv.id
-  cidr_ipv4         = var.vpc_cidr
+  cidr_ipv4         = local.appserv_subnet_cidrs[count.index]
   from_port         = 6466
   to_port           = 6466
   ip_protocol       = "tcp"
@@ -203,9 +207,8 @@ resource "aws_vpc_security_group_ingress_rule" "dataserv_srpc_from_appserv_cidr"
 }
 
 # ---------- gcserv ingress ----------
-# Applies to CO-LOCATED gcserv too: region-compute.tf attaches the gcserv SG to
-# the dataserv instances when gcserv_colocated, so port 8081 below is the port
-# the co-located unit must actually bind. That is why gcserv.env pins
+# region-compute.tf attaches the gcserv SG to the dataserv instances, so port
+# 8081 below is the port the co-located unit must actually bind. That is why gcserv.env pins
 # RPC_PORT=8081 rather than letting it derive from the overridden PORT.
 # Removing that SG attachment breaks hub -> gcserv RPC.
 resource "aws_vpc_security_group_ingress_rule" "gcserv_srpc_from_appserv" {
@@ -218,9 +221,9 @@ resource "aws_vpc_security_group_ingress_rule" "gcserv_srpc_from_appserv" {
   description                  = "SRPC from HUB"
 }
 resource "aws_vpc_security_group_ingress_rule" "gcserv_srpc_from_appserv_cidr" {
-  count             = local.region_dedicated_vpc ? 1 : 0
+  count             = local.region_dedicated_vpc ? length(local.appserv_subnet_cidrs) : 0
   security_group_id = aws_security_group.gcserv.id
-  cidr_ipv4         = var.vpc_cidr
+  cidr_ipv4         = local.appserv_subnet_cidrs[count.index]
   from_port         = 8081
   to_port           = 8081
   ip_protocol       = "tcp"
@@ -268,6 +271,25 @@ resource "aws_vpc_security_group_ingress_rule" "blockserv_peer_self_udp" {
   ip_protocol                  = "udp"
   description                  = "blockserv peer replication, UDP/FEC transport"
 }
+# gcserv runs on the data nodes and calls the block data ports for block reclaim
+# and vm_disk packing, also when client_cidr is narrow. The rules match calls to
+# private addresses.
+resource "aws_vpc_security_group_ingress_rule" "blockserv_data_from_dataserv" {
+  security_group_id            = aws_security_group.blockserv.id
+  referenced_security_group_id = aws_security_group.dataserv.id
+  from_port                    = 9100
+  to_port                      = 9100
+  ip_protocol                  = "tcp"
+  description                  = "block I/O from dataserv and gcserv"
+}
+resource "aws_vpc_security_group_ingress_rule" "blockserv_data_from_dataserv_udp" {
+  security_group_id            = aws_security_group.blockserv.id
+  referenced_security_group_id = aws_security_group.dataserv.id
+  from_port                    = 9102
+  to_port                      = 9102
+  ip_protocol                  = "udp"
+  description                  = "block I/O from dataserv and gcserv, UDP/FEC transport"
+}
 resource "aws_vpc_security_group_ingress_rule" "blockserv_srpc_from_appserv" {
   count                        = local.region_dedicated_vpc ? 0 : 1
   security_group_id            = aws_security_group.blockserv.id
@@ -278,9 +300,9 @@ resource "aws_vpc_security_group_ingress_rule" "blockserv_srpc_from_appserv" {
   description                  = "SRPC from HUB (PORT_RANGE must be pinned to this range)"
 }
 resource "aws_vpc_security_group_ingress_rule" "blockserv_srpc_from_appserv_cidr" {
-  count             = local.region_dedicated_vpc ? 1 : 0
+  count             = local.region_dedicated_vpc ? length(local.appserv_subnet_cidrs) : 0
   security_group_id = aws_security_group.blockserv.id
-  cidr_ipv4         = var.vpc_cidr
+  cidr_ipv4         = local.appserv_subnet_cidrs[count.index]
   from_port         = local.srpc_range_from
   to_port           = local.srpc_range_to
   ip_protocol       = "tcp"

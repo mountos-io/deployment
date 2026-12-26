@@ -21,8 +21,8 @@ output "hub_key_vault_url" {
 }
 
 # No DSN output: a DSN is never a Terraform value (it would land in tfstate;
-# the provision-pg password already does via random_password — rds.tf's PARITY
-# GAP — but the full credential URL never should). provision-pg: build the DSN
+# the provision-pg password already does via random_password — rds.tf.
+# But the full credential URL never should). provision-pg: build the DSN
 # from admin_db_host + the Key Vault password secret, e.g.
 #   az keyvault secret show --id <admin_db_secret_id> --query value -o tsv
 # then set ADMIN_DB_URL for the seed step. byo: the operator sets ADMIN_DB_URL

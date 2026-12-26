@@ -19,6 +19,13 @@ resource "azurerm_key_vault_secret" "region_vault_secret_id" {
   key_vault_id = azurerm_key_vault.region.id
 }
 
+resource "azurerm_key_vault_secret" "block_vault_secret_id" {
+  count        = local.region_hashicorp && var.block_vault_secret_id != "" ? 1 : 0
+  name         = local.block_secret_id_name
+  value        = var.block_vault_secret_id
+  key_vault_id = azurerm_key_vault.region.id
+}
+
 # byo Vault with a PRIVATE CA: Terraform publishes the operator-supplied CA so
 # instances can trust it. Public-CA byo Vaults leave the pem empty (instances
 # then use system CAs and skip the fetch). The secret-scoped CA-reader role

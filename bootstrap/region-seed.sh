@@ -29,7 +29,7 @@
 #   GCP:   REGION_DB_PASSWORD_SECRET  (Secret Manager, gcloud)
 #   Azure: REGION_DB_SECRET_ID        (Key Vault, az)
 # GCP/Azure caveat: the provisioned password is still a Terraform value
-# (random_password) — see each cloud's rds.tf PARITY GAP note.
+# (random_password) — see the rds.tf of each cloud.
 set -euo pipefail
 umask 077 # secrets file is created mode 0600
 
@@ -45,7 +45,7 @@ REGION_VAULT_PROVIDER="${REGION_VAULT_PROVIDER:-$VAULT_PROVIDER}"
 if [[ -z "${REGION_DB_URL:-}" ]]; then
   : "${REGION_DB_HOST:?set REGION_DB_URL (byo) or REGION_DB_HOST + a password reference (terraform output, provisioned mode)}"
   if [[ -n "${REGION_DB_SECRET_ARN:-}" ]]; then
-    echo "==> fetching the AWS-managed region DB master password from Secrets Manager"
+    echo "==> fetching the region DB master password from AWS Secrets Manager"
     region_db_pw="$(aws secretsmanager get-secret-value --secret-id "$REGION_DB_SECRET_ARN" --query SecretString --output text | jq -r .password)"
   elif [[ -n "${REGION_DB_PASSWORD_SECRET:-}" ]]; then
     echo "==> fetching the region DB master password from GCP Secret Manager"
@@ -102,9 +102,16 @@ if [[ ! -f "$secrets" ]]; then
   mv "$secrets.tmp" "$secrets"
 fi
 source "$here/bootstrap/check-key-form.sh"
+source "$here/bootstrap/secrets-lib.sh"
 check_key_form "$secrets" || exit 1
-# -e: a missing/null key must fail loudly, not seed the literal string "null".
-sec() { jq -er ".$1" "$secrets" || { echo "region-secrets.local.json is missing '$1' — regenerate with a current mos-keygen" >&2; exit 1; }; }
+# Each field is read and checked before the first write to a store.
+dataserv_signing="$(secret_field "$secrets" dataserv_signing)"
+dataserv_verification="$(secret_field "$secrets" dataserv_verification)"
+gcserv_signing="$(secret_field "$secrets" gcserv_signing)"
+gcserv_verification="$(secret_field "$secrets" gcserv_verification)"
+blockserv_signing="$(secret_field "$secrets" blockserv_signing)"
+blockserv_verification="$(secret_field "$secrets" blockserv_verification)"
+api_master="$(secret_field "$secrets" api_master)"
 
 # ---------------------------------------------------------------------------
 # Store layer: hub_kv_get/hub_kv_put (hub store) and rkv_get/rkv_put (region
@@ -170,20 +177,11 @@ _bind_store() {
     ;;
   aws)
     SM_REGION="${VAULT_AWS_REGION:-${AWS_REGION:?set VAULT_AWS_REGION or AWS_REGION}}"
-    # {} ONLY on genuine not-found; any other failure hard-fails — a failure
-    # mistaken for "absent" would wipe merges (service-verifiers) or overwrite
-    # write-once secrets (api-master).
+    # {} only for a secret that does not exist (store_read).
     _sm_get() {
-      local out
-      if out="$(aws secretsmanager get-secret-value --region "$SM_REGION" \
-        --secret-id "$name_root/$1" --query SecretString --output text 2>&1)"; then
-        jq -c . <<<"$out" 2>/dev/null || { echo "$name_root/$1 holds non-JSON content" >&2; return 1; }
-      elif [[ "$out" == *ResourceNotFoundException* ]]; then
-        printf '{}'
-      else
-        echo "secretsmanager read failed for $name_root/$1: $out" >&2
-        return 1
-      fi
+      store_read "$name_root/$1" ResourceNotFoundException \
+        aws secretsmanager get-secret-value --region "$SM_REGION" \
+        --secret-id "$name_root/$1" --query SecretString --output text
     }
     _sm_put() {
       local name="$name_root/$1"
@@ -201,18 +199,10 @@ _bind_store() {
     ;;
   gcp)
     : "${VAULT_GCP_PROJECT_ID:?set VAULT_GCP_PROJECT_ID}"
-    # See _sm_get: {} ONLY on genuine not-found.
     _gsm_get() {
-      local out
-      if out="$(gcloud secrets versions access latest --secret="${name_root}__${1//\//__}" \
-        --project="$VAULT_GCP_PROJECT_ID" 2>&1)"; then
-        jq -c . <<<"$out" 2>/dev/null || { echo "${name_root}__${1//\//__} holds non-JSON content" >&2; return 1; }
-      elif [[ "$out" == *NOT_FOUND* || "$out" == *"not found"* ]]; then
-        printf '{}'
-      else
-        echo "secret manager read failed for ${name_root}__${1//\//__}: $out" >&2
-        return 1
-      fi
+      store_read "${name_root}__${1//\//__}" 'NOT_FOUND|not found' \
+        gcloud secrets versions access latest --secret="${name_root}__${1//\//__}" \
+        --project="$VAULT_GCP_PROJECT_ID"
     }
     _gsm_put() {
       local name="${name_root}__${1//\//__}"
@@ -227,18 +217,10 @@ _bind_store() {
     local url_var url
     if [[ "$role" == "hub" ]]; then url_var="VAULT_AZURE_URL"; else url_var="REGION_VAULT_AZURE_URL"; fi
     url="${!url_var:?set $url_var (Key Vault URL)}"
-    # See _sm_get: {} ONLY on genuine not-found.
     _akv_get() { # $1 = kv url, $2 = path
-      local out
-      if out="$(az keyvault secret show --id "${1%/}/secrets/${name_root}--${2//\//--}" \
-        --query value -o tsv 2>&1)"; then
-        jq -c . <<<"$out" 2>/dev/null || { echo "${name_root}--${2//\//--} holds non-JSON content" >&2; return 1; }
-      elif [[ "$out" == *SecretNotFound* ]]; then
-        printf '{}'
-      else
-        echo "key vault read failed for ${name_root}--${2//\//--}: $out" >&2
-        return 1
-      fi
+      store_read "${name_root}--${2//\//--}" SecretNotFound \
+        az keyvault secret show --id "${1%/}/secrets/${name_root}--${2//\//--}" \
+        --query value -o tsv
     }
     _akv_put() { # $1 = kv url, $2 = path; --file keeps the payload out of argv.
       az keyvault secret set --vault-name "$(sed -E 's#https://([^./]+)\..*#\1#' <<<"$1")" \
@@ -293,13 +275,21 @@ if [[ "$REGION_VAULT_PROVIDER" == "hashicorp" ]]; then
     -d "$(jq -n --arg root "$name_root" '{policy: ("path \"\($root)/data/*\" { capabilities=[\"read\"] }\npath \"\($root)/data/s3creds/*\" { capabilities=[\"create\",\"read\",\"update\",\"delete\"] }\npath \"\($root)/data/volcreds/*\" { capabilities=[\"create\",\"read\",\"update\",\"delete\"] }\npath \"\($root)/data/api-master\" { capabilities=[\"create\",\"read\",\"update\"] }")}')" >/dev/null
 fi
 
+if [[ "$REGION_VAULT_PROVIDER" == "hashicorp" ]]; then
+  # Block storage nodes read their own config, the service verifiers and the
+  # object store credentials. They write nothing.
+  _hv_req "$REGION_VAULT_TOKEN" no -X PUT "$REGION_VAULT_ADDR/v1/sys/policies/acl/block" \
+    -d "$(jq -n --arg root "$name_root" '{policy: ("path \"\($root)/data/blockserv\" { capabilities=[\"read\"] }\npath \"\($root)/data/service-verifiers\" { capabilities=[\"read\"] }\npath \"\($root)/data/s3creds/*\" { capabilities=[\"read\"] }")}')" >/dev/null
+fi
+
 echo "==> region store: dataserv + gcserv configs (mountos_data DSN + Noise keys)"
 # Env, not --arg: DB_URL and the signing key are real secrets (see
 # seed-vault.sh's equivalent write for why).
 for svc in dataserv gcserv; do
+  sign_var="${svc}_signing" verify_var="${svc}_verification"
   DB_DIALECT="$REGION_DB_DIALECT" DB_PROV="$REGION_DB_PROVIDER" \
     DB_URL="$REGION_DB_URL" DB_VER="$REGION_DB_PROVIDER_VERSION" \
-    SIGN_KEY="$(sec "${svc}_signing")" VERIFY_KEY="$(sec "${svc}_verification")" \
+    SIGN_KEY="${!sign_var}" VERIFY_KEY="${!verify_var}" \
     jq -n '{DB_DIALECT:env.DB_DIALECT,DB_PROVIDER:env.DB_PROV,DB_URL:env.DB_URL,DB_PROVIDER_VERSION:env.DB_VER,
             SERVICE_SIGNING_KEY:env.SIGN_KEY,SERVICE_VERIFICATION_KEY:env.VERIFY_KEY}' \
     | rkv_put "$svc"
@@ -307,7 +297,7 @@ done
 
 echo "==> region store: blockserv keys (no DB; UNCONDITIONAL — keyed"
 echo "    regardless of block_enable, only running the service is opt-in)"
-SIGN_KEY="$(sec blockserv_signing)" VERIFY_KEY="$(sec blockserv_verification)" \
+SIGN_KEY="$blockserv_signing" VERIFY_KEY="$blockserv_verification" \
   jq -n '{SERVICE_SIGNING_KEY:env.SIGN_KEY, SERVICE_VERIFICATION_KEY:env.VERIFY_KEY}' \
   | rkv_put blockserv
 
@@ -320,7 +310,7 @@ echo "    by a re-run — rotate deliberately via the Admin SDK vault operation,
 am_json="$(rkv_get api-master)"
 existing_am="$(jq -r '.key // empty' <<<"$am_json")"
 if [[ -z "$existing_am" ]]; then
-  API_MASTER_KEY="$(sec api_master)" jq -n '{key:env.API_MASTER_KEY}' | rkv_put api-master
+  API_MASTER_KEY="$api_master" jq -n '{key:env.API_MASTER_KEY}' | rkv_put api-master
 else
   echo "    api-master already present in this region's store; leaving it as-is"
 fi
@@ -328,8 +318,8 @@ fi
 echo "==> region store: service-verifiers (appserv from hub + dataserv/gcserv/blockserv; MERGE)"
 cur_rv="$(rkv_get service-verifiers)"
 [[ -n "$cur_rv" ]] || { echo "region service-verifiers read failed" >&2; exit 1; }
-AV="$appserv_vk" DV="$(sec dataserv_verification)" GV="$(sec gcserv_verification)" \
-  BV="$(sec blockserv_verification)" \
+AV="$appserv_vk" DV="$dataserv_verification" GV="$gcserv_verification" \
+  BV="$blockserv_verification" \
   jq -n --argjson cur "$cur_rv" \
   '$cur + {appserv:env.AV, dataserv:env.DV, gcserv:env.GV, blockserv:env.BV}' \
   | rkv_put service-verifiers
@@ -337,21 +327,26 @@ AV="$appserv_vk" DV="$(sec dataserv_verification)" GV="$(sec gcserv_verification
 echo "==> hub store: add region verifiers (fan-out; MERGE so appserv stays)"
 hub_v="$(hub_kv_get service-verifiers)"
 [[ -n "$hub_v" ]] || { echo "hub service-verifiers read failed" >&2; exit 1; }
-DV="$(sec dataserv_verification)" GV="$(sec gcserv_verification)" \
-  BV="$(sec blockserv_verification)" \
+DV="$dataserv_verification" GV="$gcserv_verification" \
+  BV="$blockserv_verification" \
   jq -n --argjson cur "$hub_v" \
   '$cur + {dataserv:env.DV, gcserv:env.GV, blockserv:env.BV}' \
   | hub_kv_put service-verifiers
 
 if [[ "$REGION_VAULT_PROVIDER" == "hashicorp" ]]; then
-  echo "==> region AppRole (shared by dataserv/gcserv and, when enabled, blockserv)"
+  echo "==> region AppRoles: 'region' for the data nodes, 'block' for the block storage nodes"
   _hv_req "$REGION_VAULT_TOKEN" no -X POST "$REGION_VAULT_ADDR/v1/auth/approle/role/region" -d '{"token_policies":"region","token_ttl":"1h"}' >/dev/null
-  role_id="$(_hv_req "$REGION_VAULT_TOKEN" no "$REGION_VAULT_ADDR/v1/auth/approle/role/region/role-id" | jq -r .data.role_id)"
+  _hv_req "$REGION_VAULT_TOKEN" no -X POST "$REGION_VAULT_ADDR/v1/auth/approle/role/block" -d '{"token_policies":"block","token_ttl":"1h"}' >/dev/null
+  role_json="$(_hv_req "$REGION_VAULT_TOKEN" no "$REGION_VAULT_ADDR/v1/auth/approle/role/region/role-id")"
+  role_id="$(jq -er .data.role_id <<<"$role_json")"
+  block_json="$(_hv_req "$REGION_VAULT_TOKEN" no "$REGION_VAULT_ADDR/v1/auth/approle/role/block/role-id")"
+  block_role_id="$(jq -er .data.role_id <<<"$block_json")"
   echo "region_vault_role_id=$role_id"
-  echo "  -> set region_vault_role_id (+ a wrapped secret_id) in tfvars, then re-run 'make apply'."
+  echo "block_vault_role_id=$block_role_id"
+  echo "  -> set both role ids (+ a wrapped secret_id for each) in tfvars, then re-run 'make apply'."
 else
   echo "==> done. Region instances read the store with their platform identity (no AppRole/token)."
 fi
-echo "     After dataserv registers over SRPC, the region's uno metadata cluster flips ready."
+echo "     After mountos.data registers over SRPC, the region's uno metadata cluster flips ready."
 echo "     blockserv keys are already seeded above; set block_enable=true in tfvars"
 echo "     only if you want it RUNNING."

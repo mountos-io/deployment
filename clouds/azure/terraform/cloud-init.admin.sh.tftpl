@@ -15,6 +15,18 @@ apt-get update -y
 apt-get install -y redis-server git jq curl xz-utils ca-certificates
 systemctl enable --now redis-server
 
+# Stops unless the file $2 in directory $1 matches its line in the published list $3.
+verify_sum() {
+  local dir="$1" file="$2" list="$3" sum tool
+  sum=$(awk -v f="$file" '$2==f {print $1}' "$list")
+  case "$${#sum}" in
+    64) tool=sha256sum ;;
+    128) tool=sha512sum ;;
+    *) echo "no published checksum for $file" >&2; return 1 ;;
+  esac
+  echo "$sum  $dir/$file" | "$tool" -c - || { echo "checksum mismatch for $file" >&2; return 1; }
+}
+
 # ---------- Node.js, latest LTS ----------
 # The version comes from the nodejs.org release index, newest first. jq picks
 # the first entry whose "lts" field is not false, so no version is pinned here.
@@ -26,9 +38,13 @@ case "$ARCH" in
 esac
 NODE_VERSION="$(curl -fsSL https://nodejs.org/dist/index.json | jq -r '[.[] | select(.lts != false)][0].version' | sed 's/^v//')"
 [ -n "$NODE_VERSION" ] || { echo "failed to resolve latest Node.js LTS version" >&2; exit 1; }
-curl -fsSL "https://nodejs.org/dist/v$${NODE_VERSION}/node-v$${NODE_VERSION}-linux-$${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz
+NODE_DIR=$(mktemp -d)
+NODE_FILE="node-v$${NODE_VERSION}-linux-$${NODE_ARCH}.tar.xz"
+curl -fsSL "https://nodejs.org/dist/v$${NODE_VERSION}/$NODE_FILE" -o "$NODE_DIR/$NODE_FILE"
+curl -fsSL "https://nodejs.org/dist/v$${NODE_VERSION}/SHASUMS256.txt" -o "$NODE_DIR/SHASUMS256.txt"
+verify_sum "$NODE_DIR" "$NODE_FILE" "$NODE_DIR/SHASUMS256.txt"
 mkdir -p /opt/node
-tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1
+tar -xJf "$NODE_DIR/$NODE_FILE" -C /opt/node --strip-components=1
 ln -sf /opt/node/bin/node /usr/local/bin/node
 ln -sf /opt/node/bin/npm /usr/local/bin/npm
 ln -sf /opt/node/bin/npx /usr/local/bin/npx
@@ -47,7 +63,7 @@ TOKEN="$(curl -fsSL -H "Metadata: true" \
 if [ -z "$TOKEN" ]; then
   echo "waiting for a managed identity token" >&2; exit 1
 fi
-JSON="$(curl -fsSL -H "Authorization: Bearer $TOKEN" \
+JSON="$(curl -fsSL -K <(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN") \
   "$${VAULT_URI}secrets/$SECRET_NAME?api-version=7.4" \
   2>/dev/null | jq -r '.value // empty' 2>/dev/null || true)"
 if [ -z "$JSON" ]; then
@@ -58,16 +74,32 @@ jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$JSON" > "$OUT_ENV"
 EOF
 chmod 0755 /usr/local/bin/mos-fetch-admin-client-secret.sh
 
-# ---------- clone and unpack, no build ----------
-# --omit=dev skips vite, esbuild and svelte-kit. They only produce the
-# archive, and server.ts does not import them. npm ci installs the exact
-# lockfile versions.
-install -d -m 0755 /opt/mountos-admin-client
-git clone --depth 1 https://github.com/mountos-io/mountos-admin-client.git /opt/mountos-admin-client
-cd /opt/mountos-admin-client
-mkdir -p build
-tar -xzf build.tar.gz -C build
-npm ci --omit=dev
+# ---------- the service user and a pinned checkout ----------
+# build.tar.gz is the committed production build. Nothing is built here, and
+# --omit=dev installs only the packages that server.ts imports.
+ADMIN_REF="${admin_client_commit}"
+if [ -z "$ADMIN_REF" ]; then
+  if [ "${mode}" = "production" ]; then
+    echo "admin_client_commit is required in production mode; not installing" >&2
+    exit 1
+  fi
+  echo "WARN: admin_client_commit unset; using the moving main branch" >&2
+  ADMIN_REF=main
+fi
+ADMIN_HOME=/var/lib/mountos-admin
+APP=/opt/mountos-admin-client
+id -u mountos-admin >/dev/null 2>&1 || useradd --system --create-home --home-dir "$ADMIN_HOME" --shell /usr/sbin/nologin mountos-admin
+install -d -m 0755 "$APP"
+chown -R mountos-admin: "$APP"
+as_admin() { runuser -u mountos-admin -- env HOME="$ADMIN_HOME" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
+[ -d "$APP/.git" ] || as_admin git -C "$APP" init -q
+as_admin git -C "$APP" fetch -q --depth 1 https://github.com/mountos-io/mountos-admin-client.git "$ADMIN_REF"
+as_admin git -C "$APP" checkout -q -f FETCH_HEAD
+as_admin mkdir -p "$APP/build"
+as_admin tar -xzf "$APP/build.tar.gz" -C "$APP/build"
+as_admin npm ci --omit=dev --prefix "$APP"
+# The service reads its code and cannot change it.
+chown -R root:root "$APP"
 
 # ---------- non-secret env (deployment-local, not in the vault) ----------
 install -d -m 0755 /etc/mountos
@@ -90,11 +122,14 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
+User=mountos-admin
 WorkingDirectory=/opt/mountos-admin-client
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/lib/mountos-admin
 EnvironmentFile=/etc/mountos/admin-client.env
 EnvironmentFile=/etc/mountos/admin-client.secret.env
-ExecStartPre=/usr/local/bin/mos-fetch-admin-client-secret.sh ${key_vault_uri} ${secret_name} /etc/mountos/admin-client.secret.env
+# "+" runs the fetch as root: it writes the secret file that systemd reads.
+ExecStartPre=+/usr/local/bin/mos-fetch-admin-client-secret.sh ${key_vault_uri} ${secret_name} /etc/mountos/admin-client.secret.env
 ExecStart=/usr/local/bin/npx tsx server/server.ts
 Restart=always
 RestartSec=10
@@ -104,7 +139,7 @@ WantedBy=multi-user.target
 EOF
 
 # Create the file first so the unit's EnvironmentFile always exists on first boot.
-install -m 0600 /dev/null /etc/mountos/admin-client.secret.env
+[ -e /etc/mountos/admin-client.secret.env ] || install -m 0600 /dev/null /etc/mountos/admin-client.secret.env
 
 # --no-block: the start job fails while the secret is still missing. systemd
 # keeps retrying, and the rest of this script must still run.
@@ -116,8 +151,16 @@ case "$ARCH" in
   aarch64) CADDY_ARCH=arm64 ;;
   x86_64)  CADDY_ARCH=amd64 ;;
 esac
-curl -fsSL "https://caddyserver.com/api/download?os=linux&arch=$${CADDY_ARCH}" -o /usr/local/bin/caddy
-chmod 0755 /usr/local/bin/caddy
+CADDY_DIR=$(mktemp -d)
+CADDY_URL=$(curl -fsSLI -o /dev/null -w '%%{url_effective}' https://github.com/caddyserver/caddy/releases/latest)
+CADDY_VER=$${CADDY_URL##*/v}
+CADDY_FILE="caddy_$${CADDY_VER}_linux_$${CADDY_ARCH}.tar.gz"
+CADDY_BASE="https://github.com/caddyserver/caddy/releases/download/v$CADDY_VER"
+curl -fsSL "$CADDY_BASE/$CADDY_FILE" -o "$CADDY_DIR/$CADDY_FILE"
+curl -fsSL "$CADDY_BASE/caddy_$${CADDY_VER}_checksums.txt" -o "$CADDY_DIR/checksums.txt"
+verify_sum "$CADDY_DIR" "$CADDY_FILE" "$CADDY_DIR/checksums.txt"
+tar -xzf "$CADDY_DIR/$CADDY_FILE" -C "$CADDY_DIR" caddy
+install -m 0755 "$CADDY_DIR/caddy" /usr/local/bin/caddy
 
 install -d -m 0755 /etc/caddy
 cat >/etc/caddy/Caddyfile <<EOF

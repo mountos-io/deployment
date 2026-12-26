@@ -55,6 +55,17 @@ variable "db_tier" {
   default     = "db-custom-2-8192"
 }
 
+variable "db_edition" {
+  type        = string
+  description = "Cloud SQL edition of the admin DB (provision-sql mode). db-custom-* tiers need ENTERPRISE. PostgreSQL 16 and later defaults to ENTERPRISE_PLUS when the edition is not set. Keep the edition of an existing instance."
+  default     = "ENTERPRISE"
+
+  validation {
+    condition     = contains(["ENTERPRISE", "ENTERPRISE_PLUS"], var.db_edition)
+    error_message = "db_edition must be ENTERPRISE or ENTERPRISE_PLUS."
+  }
+}
+
 variable "db_disk_gb" {
   type        = number
   description = "Cloud SQL disk size in GiB (provision-sql mode)."
@@ -124,20 +135,61 @@ variable "alarm_email" {
 
 variable "mos_version" {
   type        = string
-  description = "mountOS package version to install. Empty installs latest."
+  description = "mountOS package version for each package variable that is empty (hub_version, data_version, block_version). Each package has its own version numbers, so set those for a pinned deployment. Empty installs latest."
   default     = ""
 
   # The value is pasted unquoted into root shell scripts at first boot.
   validation {
-    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$", var.mos_version))
-    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore, plus and hyphen."
+    condition     = var.mos_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.mos_version))
+    error_message = "mos_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
   }
 }
 
 variable "mos_installer_sha256" {
   type        = string
-  description = "Optional sha256 of the mountos.sh/install installer script; when set, cloud-init verifies before executing."
+  description = "sha256 of the mountos.sh/install installer script. Boot verifies it before it runs the script. Required when mode = production."
   default     = ""
+
+  validation {
+    condition     = var.mos_installer_sha256 == "" ? var.mode != "production" : can(regex("^[0-9a-fA-F]{64}$", var.mos_installer_sha256))
+    error_message = "mos_installer_sha256 must be the 64 hex digit sha256 of the installer script. It can be empty only when mode = non-production."
+  }
+}
+
+variable "hub_version" {
+  type        = string
+  description = "mountos.hub package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.hub_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.hub_version))
+    error_message = "hub_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "data_version" {
+  type        = string
+  description = "Package version of mountos.data and mountos.gc (one version for both). Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.data_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.data_version))
+    error_message = "data_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
+}
+
+variable "block_version" {
+  type        = string
+  description = "mountos.block package version. Empty uses mos_version."
+  default     = ""
+
+  # The value is pasted unquoted into root shell scripts at first boot.
+  validation {
+    condition     = var.block_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.block_version))
+    error_message = "block_version must be empty or a package version made of letters, digits, dot, underscore and hyphen."
+  }
 }
 
 variable "dns_zone_name" {
@@ -166,6 +218,10 @@ locals {
   provision_sql = var.admin_db_mode == "provision-sql"
   hub_gcp       = var.vault_provider == "gcp"
   hub_hashicorp = var.vault_provider == "hashicorp"
+
+  hub_mos_version   = var.hub_version != "" ? var.hub_version : var.mos_version
+  data_mos_version  = var.data_version != "" ? var.data_version : var.mos_version
+  block_mos_version = var.block_version != "" ? var.block_version : var.mos_version
   # GCP secret/resource root, mirrors the Go GCP secrets encoder's nameRoot().
   name_root = var.resource_prefix != "" ? "mountos-${var.resource_prefix}" : "mountos"
   # role_id syntax is [a-zA-Z0-9_.]+ only (no dashes) — used only where a dash
@@ -209,6 +265,17 @@ variable "admin_domain" {
   validation {
     condition     = !var.admin_client_enabled || (length(var.admin_domain) > 0 && !can(regex("(^|\\.)(example|changeme|replace|your-domain)(\\.|$)", lower(var.admin_domain))))
     error_message = "Set admin_domain to a real public FQDN when admin_client_enabled = true (placeholders like example/changeme/replace are rejected)."
+  }
+}
+
+variable "admin_client_commit" {
+  type        = string
+  description = "Commit (40 hex digits) of mountos-admin-client that the admin instance builds. Required when admin_client_enabled = true and mode = production. Empty builds the main branch."
+  default     = ""
+
+  validation {
+    condition     = var.admin_client_commit == "" ? !(var.admin_client_enabled && var.mode == "production") : can(regex("^[0-9a-f]{40}$", var.admin_client_commit))
+    error_message = "admin_client_commit must be a 40 hex digit commit. It can be empty only when the admin client is disabled or mode = non-production."
   }
 }
 

@@ -7,7 +7,7 @@ output "lb_ip" {
 }
 
 # No DSN output: a DSN is never a Terraform value (it would land in tfstate —
-# and it already does via random_password, see rds.tf's PARITY GAP note; this
+# and it already does via random_password, see rds.tf; this
 # at least keeps it out of the outputs). provision-sql: the operator builds
 # ADMIN_DB_URL from admin_db_host + the admin_db_password_secret secret
 # (`gcloud secrets versions access latest --secret=<name>`) for `make bootstrap`.

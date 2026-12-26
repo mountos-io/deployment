@@ -64,15 +64,19 @@ resource "azurerm_linux_virtual_machine_scale_set" "appserv" {
     hub_vault_ca_secret       = "${local.name_root}-hub-vault-ca"
     appserv_secret_id_secret  = "${local.name_root}-appserv-vault-secret-id"
     identity_client_id        = azurerm_user_assigned_identity.appserv.client_id
-    mos_version               = var.mos_version
+    hub_tls_secret            = local.hub_tls_secret
+    mos_version               = local.hub_mos_version
+    mode                      = var.mode
+    trusted_proxy_cidrs       = var.appgw_subnet_cidr
     mos_installer_sha256      = var.mos_installer_sha256
     resource_prefix           = var.resource_prefix
     appserv_db_max_open_conns = var.appserv_db_max_open_conns
   }))
 
   automatic_instance_repair {
-    enabled      = true
-    grace_period = "PT10M"
+    enabled = true
+    # The hub does not listen before the secret store is seeded.
+    grace_period = "PT30M"
   }
 
   upgrade_mode = "Rolling"
@@ -96,6 +100,7 @@ resource "azurerm_linux_virtual_machine_scale_set" "appserv" {
     azurerm_key_vault_secret.hub_vault_ca_byo,
     azurerm_role_assignment.appserv_ca_reader,
     azurerm_role_assignment.appserv_secret_id_reader,
+    azurerm_role_assignment.appserv_tls_reader,
     azurerm_role_assignment.appserv_secretstore,
   ]
 

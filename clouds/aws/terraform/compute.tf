@@ -26,10 +26,13 @@ resource "aws_launch_template" "appserv" {
     region               = var.region
     name_root            = local.name_root
     resource_prefix      = var.resource_prefix
-    mos_version          = var.mos_version
+    mos_version          = local.hub_mos_version
     mos_installer_sha256 = var.mos_installer_sha256
+    mode                 = var.mode
 
     appserv_db_max_open_conns = var.appserv_db_max_open_conns
+    # The ALB nodes sit in the public subnets.
+    trusted_proxy_cidrs = join(",", aws_subnet.public[*].cidr_block)
   }))
 
   tag_specifications {
@@ -58,7 +61,11 @@ resource "aws_autoscaling_group" "appserv" {
   min_size            = var.appserv_count
   max_size            = var.appserv_count
   vpc_zone_identifier = aws_subnet.private[*].id
-  health_check_type   = "ELB"
+  # EC2, not ELB: the ALB check (/ready) fails while the database is down, and a
+  # new node does not repair a database.
+  health_check_type = "EC2"
+
+  enabled_metrics = ["GroupInServiceInstances"]
 
   target_group_arns = [
     aws_lb_target_group.appserv_http[0].arn,
@@ -73,11 +80,12 @@ resource "aws_autoscaling_group" "appserv" {
   # SSM param must exist before instances launch and fetch the secret_id.
   depends_on = [aws_ssm_parameter.appserv_secret_id]
 
-  # `make upgrade` (bump mos_version -> apply) rolls the fleet, not just new instances.
+  # A launch template change rolls the fleet, not only new instances.
   instance_refresh {
     strategy = "Rolling"
     preferences {
       min_healthy_percentage = 50
+      instance_warmup        = 300
     }
   }
 
