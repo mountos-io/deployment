@@ -151,6 +151,9 @@ ExecStart=/usr/local/bin/dataserv
 # Every client connection, raft peer connection and database connection uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
+# At SIGTERM the service drains its writers, stores pending state and hands over
+# ownership, for at most 2 minutes. Keep the stop time above that limit.
+TimeoutStopSec=150
 RestartSec=10
 
 [Install]
@@ -204,6 +207,9 @@ ExecStart=/usr/local/bin/gcserv
 # Every database connection, object store connection and temporary fork file uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
+# The workers end at SIGTERM, for at most 2 minutes. Keep the stop time above
+# that limit.
+TimeoutStopSec=150
 RestartSec=10
 
 [Install]

@@ -231,6 +231,9 @@ ExecStart=/usr/local/bin/blockserv
 # Every client connection, peer connection, block file and gateway socket uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
+# The service leaves discovery and ends its requests at SIGTERM, then stops its
+# upload workers. Do not make the stop time shorter.
+TimeoutStopSec=150
 OOMScoreAdjust=-900
 MemorySwapMax=infinity
 RestartSec=10

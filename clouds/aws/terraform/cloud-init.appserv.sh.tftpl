@@ -129,6 +129,9 @@ ExecStart=/usr/local/bin/appserv
 # Every HTTP client, node RPC connection and database connection uses a descriptor.
 LimitNOFILE=1048576
 Restart=always
+# The service ends its requests at SIGTERM, for at most 2 minutes. Keep the
+# stop time above that limit.
+TimeoutStopSec=150
 OOMScoreAdjust=-900
 MemorySwapMax=infinity
 RestartSec=10
