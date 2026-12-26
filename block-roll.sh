@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Staged blockserv rollout, one member at a time.
+# Staged mountos.block rollout, one member at a time.
 #
 # WHY THIS EXISTS
 # Block storage members form copysets of two. A plain `terraform apply` replaces
@@ -113,7 +113,7 @@ while IFS= read -r line; do
 done < <(printf '%s\n' "$STATE" | grep -E "^${RESOURCE}\[" || true)
 
 if [ "${#MEMBERS[@]}" -eq 0 ]; then
-  echo "No blockserv members in state. Nothing to roll."
+  echo "No mountos.block members in state. Nothing to roll."
   echo "(block_enable is false, or the members have not been applied yet.)"
   exit 0
 fi
@@ -239,4 +239,4 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 echo "${ROLLED} member(s) rolled."
 echo "Run a full 'make apply' afterwards: -target skips the rest of the graph, so"
-echo "anything outside blockserv can still differ from the configuration."
+echo "anything outside mountos.block can still differ from the configuration."

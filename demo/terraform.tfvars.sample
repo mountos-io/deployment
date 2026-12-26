@@ -18,12 +18,12 @@ appserv_count         = 1
 appserv_direct_ip     = true
 appserv_instance_type = "t4g.medium" # small — auth/management plane only, no data path
 
-# CIDR allowed to reach client-facing ports (appserv 443, dataserv 6464,
-# blockserv 9100) and the admin dashboard. REPLACE with your own IP/CIDR —
+# CIDR allowed to reach client-facing ports (mountos.hub 443, mountos.data 6464,
+# mountos.block 9100) and the admin dashboard. REPLACE with your own IP/CIDR —
 # do not use 0.0.0.0/0.
 client_cidr = "203.0.113.0/24"
 
-enable_nat = false # nothing needs it — appserv/dataserv/blockserv/admin are all direct-IP
+enable_nat = false # nothing needs it — mountos.hub, mountos.data, mountos.block and the admin client are all direct-IP
 
 # ---------- admin dashboard (its own instance + domain) ----------
 admin_client_enabled       = true
@@ -51,7 +51,7 @@ block_version = "" # mountos.block
 client_version = "" # mount-test clients
 pfkit_version  = "" # mountos.pfkit
 
-# ---------- region (dataserv + co-located gcserv) ----------
+# ---------- region (mountos.data + co-located mountos.gc) ----------
 # FIRST apply: leave region_cluster_id empty and dataserv_count = 0. After the
 # hub is up and the region exists (create an account + region via the Admin SDK,
 # see mountos-servers/docs/ai/static/skills/provision.md), set the cluster UUID
@@ -64,7 +64,7 @@ raft_ebs_gb            = 30    # reduced from the 100GB production default; demo
 region_db_mode         = "byo" # points at the shared admin RDS instance, see REGION_DB_URL in answers.sample.env
 region_vault_provider  = "aws"
 
-# ---------- blockserv (add in a later apply, once a block storage exists) ----------
+# ---------- mountos.block (add in a later apply, once a block storage exists) ----------
 # Left disabled for the first apply — block_volume_id UUIDs don't exist until
 # a block storage is provisioned via the Admin SDK after the hub+region are up.
 block_enable = false
