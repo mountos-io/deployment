@@ -82,7 +82,7 @@ mos_version = ""
 # Each package has its own version numbers. Set these for a pinned deployment.
 # An empty one uses mos_version (pfkit: the latest).
 hub_version   = "" # mountos.hub
-data_version  = "" # mountos.data and mountos.gc
+data_version  = "" # mountos.meta and mountos.gc
 block_version = "" # mountos.block
 
 # sha256 of the https://mountos.sh/install installer script. Boot verifies the

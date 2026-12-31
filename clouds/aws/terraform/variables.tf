@@ -184,7 +184,7 @@ variable "hub_version" {
 
 variable "data_version" {
   type        = string
-  description = "Package version of mountos.data and mountos.gc (one version for both). Empty uses mos_version."
+  description = "Package version of mountos.meta and mountos.gc (one version for both). Empty uses mos_version."
   default     = ""
 
   # The value is pasted unquoted into root shell scripts at first boot.

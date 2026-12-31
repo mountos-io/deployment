@@ -99,7 +99,7 @@ Each server package has its own version number. Set the versions in `terraform.t
 | Variable | Package |
 | --- | --- |
 | `hub_version` | `mountos.hub` |
-| `data_version` | `mountos.data` and `mountos.gc` |
+| `data_version` | `mountos.meta` and `mountos.gc` |
 | `block_version` | `mountos.block` |
 | `client_version` | The mount client (test client, AWS). |
 | `pfkit_version` | `mountos.pfkit`. |
@@ -196,12 +196,12 @@ A later change of the password (raise `admin_demo_password_version` or `region_d
 
 Read the release notes first. They name the upgrade order of the release. A schema migration is not always compatible with the services that still run. A node never migrates the database at boot.
 
-The server package, binary and process names changed in release 1.33. pfkit has its own version numbers and uses its new name from its matching release. The systemd unit names do not change.
+The server package, binary and process names changed in release 1.33. pfkit has its own version numbers and uses its new name from its matching release. The systemd unit names do not change. The data server has the name `mountos.meta` after data version 1.32.1. Data versions 1.32.0 and 1.32.1 have the name `mountos.data`: in the commands of this document, use that name for them.
 
 | Old name | New name | systemd unit |
 | --- | --- | --- |
 | `mountos-appserv` | `mountos.hub` | `appserv.service` |
-| `mountos-dataserv` | `mountos.data` | `dataserv.service` |
+| `mountos-dataserv`, `mountos.data` | `mountos.meta` | `dataserv.service` |
 | `mountos-gcserv` | `mountos.gc` | `gcserv.service` |
 | `mountos-blockserv` | `mountos.block` | `blockserv.service` |
 | `mountos-pfkit` | `mountos.pfkit` | `pfkit.service` |
@@ -261,9 +261,11 @@ Before the window, while the services still run:
    sudo bash /tmp/mos-install.sh --pkg mountos.hub --version <hub_version> --prefix /opt/mountos-migrate
    sudo systemd-run --wait --pipe -p EnvironmentFile=/etc/mountos/appserv.env -p EnvironmentFile=-/etc/mountos/appserv.secret.env /opt/mountos-migrate/mountos.hub db migrate
    # data node
-   sudo bash /tmp/mos-install.sh --pkg mountos.data --version <data_version> --prefix /opt/mountos-migrate
-   sudo systemd-run --wait --pipe -p EnvironmentFile=/etc/mountos/dataserv.env -p EnvironmentFile=-/etc/mountos/dataserv.secret.env /opt/mountos-migrate/mountos.data db migrate
+   sudo bash /tmp/mos-install.sh --pkg mountos.meta --version <data_version> --prefix /opt/mountos-migrate
+   sudo systemd-run --wait --pipe -p EnvironmentFile=/etc/mountos/dataserv.env -p EnvironmentFile=-/etc/mountos/dataserv.secret.env /opt/mountos-migrate/mountos.meta db migrate
    ```
+
+   With a data server version of 1.32.x, the data node program is `/opt/mountos-migrate/mountos.data`.
 
    Continue only when each command ends without an error. Then run `ANALYZE` on each region database (PostgreSQL and compatible databases). The migration writes large tables again, and the database needs new statistics for them.
 
@@ -311,7 +313,7 @@ Before the window, while the services still run:
    The new data nodes form their group without an operator step. The first node starts the group, usually in less than 3 minutes after it reaches the hub. The other nodes join it. On AWS the data nodes are replaced one after the other, about 6 minutes or more for each. Wait until all of them are replaced. Then run this on each data node:
 
    ```bash
-   sudo /usr/local/bin/mountos.data raft
+   sudo /usr/local/bin/mountos.meta raft
    ```
 
    Every node must show the same `Coordinator` and all data nodes under `Nodes`. Do not mount clients before this. If a log shows `raft store format`, stop `dataserv` on all data nodes, run the raft move command of this step on each node, and start them again. Do not mask the new nodes.
@@ -370,7 +372,7 @@ On Azure, and on an AWS hub with `appserv_direct_ip`, `make apply` does not upgr
 
 #### Check the first new node (AWS)
 
-The hub and data groups replace their nodes also when the new node has no service, for example after a wrong version number or checksum. The next node follows after about 5 minutes (hub) or 6 minutes (data). Check the first new node: `systemctl is-active appserv`, or `systemctl is-active dataserv` and `sudo /usr/local/bin/mountos.data raft`. On a fault, stop the replacement:
+The hub and data groups replace their nodes also when the new node has no service, for example after a wrong version number or checksum. The next node follows after about 5 minutes (hub) or 6 minutes (data). Check the first new node: `systemctl is-active appserv`, or `systemctl is-active dataserv` and `sudo /usr/local/bin/mountos.meta raft`. On a fault, stop the replacement:
 
 ```bash
 aws autoscaling cancel-instance-refresh --auto-scaling-group-name <group>
@@ -388,7 +390,7 @@ For the data group, a new refresh can replace a good node while the faulty node 
    aws autoscaling terminate-instance-in-auto-scaling-group --instance-id <id> --no-should-decrement-desired-capacity
    ```
 
-4. Wait until `sudo /usr/local/bin/mountos.data raft` shows all data nodes on every data node.
+4. Wait until `sudo /usr/local/bin/mountos.meta raft` shows all data nodes on every data node.
 5. Start the refresh for the other nodes, with the same limits as the group:
 
    ```bash
@@ -422,9 +424,9 @@ az vmss reimage -g <resource group> -n <scale set> --instance-ids <id>
 Do one instance at a time. Wait about 6 minutes for a data node. Then check the version and the service on it (see [Azure node access](#azure-node-access)):
 
 - Hub: `/usr/local/bin/mountos.hub --version` and `systemctl is-active appserv`.
-- Data: `/usr/local/bin/mountos.data --version` and `systemctl is-active dataserv gcserv`.
+- Data: `/usr/local/bin/mountos.meta --version` and `systemctl is-active dataserv gcserv`.
 
-The raft state of a data node is on its data disk (`/mnt/raft`), not on the OS disk. Before you reimage the next data node, run `sudo /usr/local/bin/mountos.data raft` on every data node. Each node must show the same `Coordinator` and all data nodes under `Nodes`.
+The raft state of a data node is on its data disk (`/mnt/raft`), not on the OS disk. Before you reimage the next data node, run `sudo /usr/local/bin/mountos.meta raft` on every data node. Each node must show the same `Coordinator` and all data nodes under `Nodes`.
 
 #### Admin dashboard
 

@@ -347,6 +347,6 @@ if [[ "$REGION_VAULT_PROVIDER" == "hashicorp" ]]; then
 else
   echo "==> done. Region instances read the store with their platform identity (no AppRole/token)."
 fi
-echo "     After mountos.data registers over SRPC, the region's uno metadata cluster flips ready."
+echo "     After mountos.meta registers over SRPC, the region's uno metadata cluster flips ready."
 echo "     blockserv keys are already seeded above; set block_enable=true in tfvars"
 echo "     only if you want it RUNNING."

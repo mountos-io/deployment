@@ -165,10 +165,10 @@ else
   echo "WARN: mos_installer_sha256 unset; installing without verification" >&2
 fi
 %{ if mos_version != "" ~}
-bash /tmp/mos-install.sh --pkg mountos.data --version ${mos_version}
+bash /tmp/mos-install.sh --pkg mountos.meta --version ${mos_version}
 bash /tmp/mos-install.sh --pkg mountos.gc --version ${mos_version}
 %{ else ~}
-bash /tmp/mos-install.sh --pkg mountos.data
+bash /tmp/mos-install.sh --pkg mountos.meta
 bash /tmp/mos-install.sh --pkg mountos.gc
 %{ endif ~}
 
@@ -224,24 +224,27 @@ exit 1
 EOF
 chmod 0755 /usr/local/bin/mos-db-install.sh
 
-# Path of an installed server binary. $1 is the public name, $2 the name that an older
-# mos_version installs. When both files are present, the newer one wins.
+# Path of an installed server binary. $1 is the public name, the others are the names
+# that an older mos_version installs. When more than one file is present, the newest one
+# wins, and the first name wins a tie.
 server_bin() {
-  local new="/usr/local/bin/$1" old="/usr/local/bin/$2"
-  if [ -x "$new" ] && { [ ! -x "$old" ] || [ ! "$old" -nt "$new" ]; }; then
-    echo "$new"
-  elif [ -x "$old" ]; then
-    echo "$old"
-  else
-    echo "neither $new nor $old is installed" >&2
+  local best="" name
+  for name in "$@"; do
+    name="/usr/local/bin/$name"
+    [ -x "$name" ] || continue
+    if [ -z "$best" ] || [ "$name" -nt "$best" ]; then best="$name"; fi
+  done
+  if [ -z "$best" ]; then
+    echo "none of these is installed in /usr/local/bin: $*" >&2
     return 1
   fi
+  echo "$best"
 }
-DATA_BIN=$(server_bin mountos.data dataserv)
+DATA_BIN=$(server_bin mountos.meta mountos.data dataserv)
 
 cat >/etc/systemd/system/dataserv.service <<EOF
 [Unit]
-Description=mountos.data
+Description=mountos.meta
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
